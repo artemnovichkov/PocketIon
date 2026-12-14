@@ -175,6 +175,10 @@ public struct UserPromptContextBubbleView: View {
 
     public var body: some View {
         let base = bubbleContent
+            .onChange(of: stepIndex) { _, _ in
+                if didCopyPrompt { didCopyPrompt = false }
+                if isConfirmingRevert { isConfirmingRevert = false }
+            }
         if onRequestRevert != nil && parentOpenImagePreview != nil && parentInspectArtifact != nil {
             // Fast path inside `CascadeChatViewController`: all modals are hoisted to one root host
             // so scrolling through dozens of user bubbles registers zero per-cell presentation anchors.
@@ -883,6 +887,9 @@ public struct CollapsibleThoughtRowView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
+        }
+        .onChange(of: reasoningSummary) { _, _ in
+            if isExpanded { isExpanded = false }
         }
     }
 }
