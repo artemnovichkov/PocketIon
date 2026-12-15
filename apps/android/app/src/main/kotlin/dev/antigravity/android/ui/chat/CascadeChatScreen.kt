@@ -1044,6 +1044,9 @@ fun CascadeChatScreen(
 
     // Automatically flush the next queued follow-up once the active turn finishes and target host is online,
     // without touching any in-progress draft in the composer.
+    val hasPendingOrFailedSendForActive = chatState.retryingOutboxByCascadeId.containsKey(activeCascadeId) ||
+        chatState.lastFailedSendByCascadeId.containsKey(activeCascadeId) ||
+        chatState.activeSteps.any { it.isQueuedInOutbox }
     LaunchedEffect(
         activeCascadeId,
         isCascadeStreaming,
@@ -1052,12 +1055,16 @@ fun CascadeChatScreen(
         isActiveSessionHostOnline,
         connectionState.isDeviceNetworkReachable,
         activeQueuedMessages.size,
+        hasPendingOrFailedSendForActive,
     ) {
         if (coordinator.isVerificationMode) return@LaunchedEffect
         if (activeCascadeId.isBlank() || isCascadeStreaming || !connectionState.isDeviceNetworkReachable) return@LaunchedEffect
+        if (hasPendingOrFailedSendForActive || coordinator.chatStore.hasInFlightSend(activeCascadeId)) return@LaunchedEffect
         if (pendingWaitingStep != null ||
             activeSummary?.status == CortexStepStatus.WAITING ||
-            activeSummary?.status == CortexStepStatus.BLOCKED
+            activeSummary?.status == CortexStepStatus.BLOCKED ||
+            activeSummary?.status == CortexStepStatus.PENDING ||
+            activeSummary?.status == CortexStepStatus.ERROR
         ) return@LaunchedEffect
         if (connectionState.hasPairedBackend && !isActiveSessionHostOnline) return@LaunchedEffect
         if (activeQueuedMessages.isNotEmpty()) {
@@ -1202,7 +1209,7 @@ fun CascadeChatScreen(
         }
 
         val isDraft = activeCascadeId.startsWith("cascade-new-")
-        if (isMidTurnStreaming && !isDraft) {
+        if (isMidTurnStreaming && chatState.activeSteps.isNotEmpty()) {
             val shouldQueueMidTurn = strategyOverride == MessageDeliveryStrategy.WHEN_IDLE ||
                 (strategyOverride == null && isLiveOrPaired && defaultMidTurnStrategy == MessageDeliveryStrategy.WHEN_IDLE)
             val shouldSteerMidTurn = strategyOverride == MessageDeliveryStrategy.NEXT_INVOCATION ||
