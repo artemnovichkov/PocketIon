@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Sell
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -1799,10 +1800,12 @@ private fun SettingsPermissionsSubpage(
             presets.forEach { (preset, desc) ->
                 val selected = activePermissionPreset == preset
                 val isRuntimeDefault = preset == defaultPresetForScope
-                val presetAccent = if (preset == AgentPermissionPreset.TURBO) {
-                    colors.statusWaiting
-                } else {
-                    colors.accentPeriwinkle
+                val presetTint = when (preset) {
+                    AgentPermissionPreset.REQUEST_REVIEW -> colors.capsuleTeal
+                    AgentPermissionPreset.DEFAULT_POLICY -> colors.capsuleIndigo
+                    AgentPermissionPreset.AUTO -> colors.accentPeriwinkle
+                    AgentPermissionPreset.TURBO -> colors.statusWaiting
+                    AgentPermissionPreset.INHERIT_GLOBAL -> colors.inkSecondary
                 }
                 Row(
                     modifier = Modifier
@@ -1812,8 +1815,8 @@ private fun SettingsPermissionsSubpage(
                         .background(
                             when {
                                 !selected -> Color.Transparent
-                                preset == AgentPermissionPreset.TURBO -> presetAccent.copy(alpha = 0.12f)
-                                else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.64f)
+                                preset == AgentPermissionPreset.TURBO -> colors.statusWaiting.copy(alpha = 0.10f)
+                                else -> colors.surfaceSubtleBox.copy(alpha = 0.85f)
                             },
                         )
                         .clickable {
@@ -1835,22 +1838,10 @@ private fun SettingsPermissionsSubpage(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 34.dp, height = 28.dp)
-                            .clip(RoundedCornerShape(100.dp))
-                            .background(
-                                if (selected) presetAccent.copy(alpha = 0.14f) else colors.surfaceSubtleBox,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = preset.semanticIcon.toMaterialIcon(),
-                            contentDescription = null,
-                            tint = if (selected) presetAccent else colors.inkSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+                    SettingsCapsuleIcon(
+                        icon = preset.semanticIcon.toMaterialIcon(),
+                        tint = presetTint,
+                    )
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1870,7 +1861,7 @@ private fun SettingsPermissionsSubpage(
                             if (isRuntimeDefault) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = colors.surfaceSubtleBox,
+                                    color = colors.inkSecondary.copy(alpha = 0.14f),
                                 ) {
                                     Text(
                                         text = tr("Default", "默认"),
@@ -1879,32 +1870,40 @@ private fun SettingsPermissionsSubpage(
                                             fontWeight = FontWeight.SemiBold,
                                         ),
                                         color = colors.inkSecondary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            if (preset == AgentPermissionPreset.TURBO) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.statusWaiting.copy(alpha = 0.14f),
+                                ) {
+                                    Text(
+                                        text = tr("Unrestricted", "高风险"),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = colors.statusWaiting,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                     )
                                 }
                             }
                         }
                         Text(
                             text = desc,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                            color = colors.inkSecondary,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                            color = if (selected) colors.inkLabel else colors.inkSecondary,
                         )
                     }
                     if (selected) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(presetAccent.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = presetAccent,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = tr("Selected", "已选"),
+                            tint = presetTint,
+                            modifier = Modifier.size(19.dp),
+                        )
                     }
                 }
             }
