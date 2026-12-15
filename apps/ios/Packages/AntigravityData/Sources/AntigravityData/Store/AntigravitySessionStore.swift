@@ -905,6 +905,10 @@ public final class AntigravitySessionStore {
     }
     /// Cascade identifier currently running an active (non-sleeping) foreground step sync.
     public var inFlightStepSyncCascadeId: String? = nil
+    /// Cascade identifier currently loading an earlier server history page (`loadFullHistoryForCascade`).
+    public var loadingEarlierHistoryCascadeId: String? = nil
+    /// Tracks the last failed earlier-history page request per cascade so auto-preload pauses until retry.
+    public var earlierHistoryLoadFailureByCascadeId: [String: EarlierHistoryLoadFailure] = [:]
     public var stepLoadErrorText: String? = nil
     public var lastFailedSendByCascadeId: [String: FailedSendSnapshot] = [:]
     public var retryingOutboxByCascadeId: [String: KmpOutboxRetryInfo] = [:]
