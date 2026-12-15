@@ -1137,9 +1137,15 @@ internal struct ChatHeaderActivityMenuCluster<MenuContent: View>: View {
                 menuContent()
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.inkReading)
-                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+                    .frame(width: 38, height: 38)
+                    .antigravityLiquidGlass(in: Circle(), isInteractive: true)
+                    .frame(
+                        minWidth: AntigravityTheme.minTouchTargetPt,
+                        minHeight: AntigravityTheme.minTouchTargetPt
+                    )
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel(lang.t("More options", "更多操作"))
             .accessibilityIdentifier("btn-chat-more")
