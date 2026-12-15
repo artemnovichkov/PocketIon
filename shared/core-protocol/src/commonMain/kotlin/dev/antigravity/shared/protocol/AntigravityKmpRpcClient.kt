@@ -15171,7 +15171,8 @@ public class AntigravityKmpRpcClient(
         }
     }
 
-    private suspend fun enrichLocalSummariesFromCache(
+    @Throws(Throwable::class)
+    public suspend fun enrichLocalSummariesFromCache(
         summaries: List<CascadeSummary>,
         defaultInstanceUuid: String? = null,
     ): List<CascadeSummary> {
