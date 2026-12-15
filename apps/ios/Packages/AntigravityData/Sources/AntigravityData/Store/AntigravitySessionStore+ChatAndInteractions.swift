@@ -1026,7 +1026,7 @@ extension AntigravitySessionStore {
                             self.summaries[sumIdx].statusSubtitle = "Queued · Retrying…"
                             self.scheduleDebouncedHostProjectionPersist(for: self.summaries[sumIdx])
                         }
-                        let isConfirmedImmediateOffline = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
+                        let isConfirmedImmediateOffline = Self.isLocalHostOfflineSyncError(error)
                             || ConnectionPowerPolicy.offlineFailureThreshold(channel: self.activeHost.channel, error: error) <= 1
                         if isConfirmedImmediateOffline {
                             if self.activeHost.channel != .cloudRelay {
