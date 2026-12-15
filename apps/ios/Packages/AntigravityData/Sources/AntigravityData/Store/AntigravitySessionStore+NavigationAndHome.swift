@@ -233,7 +233,7 @@ extension AntigravitySessionStore {
 
     /// Matches client-side optimistic draft IDs (`cascade-new-*` or 12-char `cas-<8hex>`).
     /// Never matches real server UUIDs or ESDD fixture IDs like `cas-rate-limiter`.
-    internal static func isOptimisticLocalDraftId(_ cascadeId: String) -> Bool {
+    public static func isOptimisticLocalDraftId(_ cascadeId: String) -> Bool {
         if cascadeId.hasPrefix("cascade-new-") { return true }
         guard cascadeId.count == 12, cascadeId.hasPrefix("cas-") else { return false }
         let suffix = cascadeId.dropFirst(4)
@@ -2778,6 +2778,8 @@ extension AntigravitySessionStore {
         clearPendingPinOverride(cascadeId: cascadeId)
         clearPendingUnreadOverride(cascadeId: cascadeId)
         removeDraft(forCascadeId: cascadeId)
+        retryingOutboxByCascadeId.removeValue(forKey: cascadeId)
+        clearResolvedFailedSend(for: cascadeId)
         let originUuid = removedSummary.originInstanceUuid
         if activeCascadeId == cascadeId, let next = filteredSummaries.first {
             activeCascadeId = next.cascadeId
