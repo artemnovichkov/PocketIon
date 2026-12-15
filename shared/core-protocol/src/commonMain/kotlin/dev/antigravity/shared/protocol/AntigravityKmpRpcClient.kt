@@ -8597,6 +8597,7 @@ public class AntigravityKmpRpcClient(
                     targetUuid = primaryTarget,
                     allowNonCriticalRepair = allowNonCriticalRepair,
                     existingStepsCount = existingSteps.size,
+                    existingFirstStep = existingSteps.firstOrNull()?.takeIf { it.stepIndex == 0 },
                     isBackgroundPreload = isBackgroundPreload,
                     isPeerProbe = false,
                     preferTailOnly = preferTailOnly,
@@ -8661,6 +8662,7 @@ public class AntigravityKmpRpcClient(
                                 targetUuid = peer.uuid,
                                 allowNonCriticalRepair = allowNonCriticalRepair,
                                 existingStepsCount = existingSteps.size,
+                                existingFirstStep = existingSteps.firstOrNull()?.takeIf { it.stepIndex == 0 },
                                 isBackgroundPreload = isBackgroundPreload,
                                 isPeerProbe = true,
                                 preferTailOnly = preferTailOnly,
@@ -8702,6 +8704,7 @@ public class AntigravityKmpRpcClient(
                                         targetUuid = peer.uuid,
                                         allowNonCriticalRepair = allowNonCriticalRepair,
                                         existingStepsCount = existingSteps.size,
+                                        existingFirstStep = existingSteps.firstOrNull()?.takeIf { it.stepIndex == 0 },
                                         isBackgroundPreload = isBackgroundPreload,
                                         isPeerProbe = true,
                                         preferTailOnly = preferTailOnly,
@@ -8843,6 +8846,7 @@ public class AntigravityKmpRpcClient(
         targetUuid: String?,
         allowNonCriticalRepair: Boolean = true,
         existingStepsCount: Int = 0,
+        existingFirstStep: CascadeStep? = null,
         isBackgroundPreload: Boolean = false,
         isPeerProbe: Boolean = false,
         preferTailOnly: Boolean = false,
@@ -9008,11 +9012,18 @@ public class AntigravityKmpRpcClient(
                         repairUnknownSteps = false,
                     )
                     if (tailSteps.isNotEmpty()) {
-                        val serverIgnoredOffset = tailOffset > 0 && (
-                            tailSteps.size >= knownStepCount ||
-                                tailSteps.size > tailWindow + 4 ||
-                                (tailSteps.first().type == CortexStepType.USER_INPUT && tailSteps.size > tailWindow)
-                            )
+                        // GetCascadeTrajectorySteps has no endIndex on the wire: when summary.stepCount
+                        // is stale and Desktop grew past knownStepCount, tailSteps.size legitimately exceeds
+                        // tailWindow. Only conclude the server ignored stepOffset when step[0] actually
+                        // matches cached step 0 OR starts from a genuine step-0 USER_INPUT covering >= knownStepCount.
+                        val serverIgnoredOffset = tailOffset > 0 && when {
+                            existingFirstStep != null ->
+                                tailSteps.size >= maxOf(existingStepsCount, tailOffset + 1) &&
+                                    isStepAnchorMatch(existingFirstStep, tailSteps.first())
+                            else ->
+                                (tailSteps.first().type == CortexStepType.USER_INPUT && tailSteps.size > tailWindow) ||
+                                    (tailSteps.size == knownStepCount && tailSteps.size > tailWindow + 4)
+                        }
                         if (serverIgnoredOffset) {
                             stateMutex.withLock {
                                 stepOffsetIgnoredHosts.add(hostKey)
@@ -9660,11 +9671,12 @@ public class AntigravityKmpRpcClient(
             throw AntigravityRpcError.HttpError(501, "StreamAgentStateUpdates is not supported on this host")
         }
 
-        val hasContiguousInitialSteps = initialSteps.size >= 60 &&
-            initialSteps.firstOrNull()?.stepIndex == 0 &&
-            initialSteps.lastOrNull()?.stepIndex == initialSteps.size - 1
+        val hasContiguousInitialSteps = initialSteps.size >= 40 &&
+            CascadeStep.hasContiguousStepRange(initialSteps) &&
+            (initialSteps.lastOrNull()?.stepIndex ?: -1) >= 59
         val liveTailStartIndex = if (hasContiguousInitialSteps) {
-            val defaultTailStart = max(0, initialSteps.size - 16)
+            val highestStepIndex = initialSteps.last().stepIndex
+            val defaultTailStart = max(0, highestStepIndex - 15)
             val earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(initialSteps)
             when {
                 earliestNonTerminal == 0 -> null

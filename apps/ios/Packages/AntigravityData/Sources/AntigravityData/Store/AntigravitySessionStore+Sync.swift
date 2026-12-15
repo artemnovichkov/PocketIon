@@ -2522,8 +2522,10 @@ extension AntigravitySessionStore {
                   let lastExistingIdx = canonicalExisting.last?.stepIndex else {
                 return canonicalIncoming
             }
+            let incomingExtent = CascadeStep.coveredStepExtent(in: canonicalIncoming)
+            let effectiveTotalUpperBound = totalLengthHint.map { max($0, incomingExtent) }
             let isSparseOrPartialUpdate = firstIncomingIdx > 0
-                || (!isSnapshotComplete && totalLengthHint != nil && canonicalIncoming.count < (totalLengthHint ?? 0))
+                || (!isSnapshotComplete && effectiveTotalUpperBound != nil && incomingExtent < (effectiveTotalUpperBound ?? 0))
             let hasContiguousPrefix = !isSnapshotComplete || firstIncomingIdx <= lastExistingIdx + 1
             guard isSparseOrPartialUpdate && firstExistingIdx <= firstIncomingIdx && hasContiguousPrefix else {
                 return canonicalIncoming
@@ -2531,11 +2533,10 @@ extension AntigravitySessionStore {
             var byIdx: [Int: CascadeStep] = [:]
             byIdx.reserveCapacity(canonicalExisting.count + canonicalIncoming.count)
             for step in canonicalExisting {
-                if let total = totalLengthHint, total >= 0, step.stepIndex >= total { continue }
+                if let upperBound = effectiveTotalUpperBound, upperBound >= 0, step.stepIndex >= upperBound { continue }
                 byIdx[step.stepIndex] = step
             }
             for step in canonicalIncoming {
-                if let total = totalLengthHint, total >= 0, step.stepIndex >= total { continue }
                 byIdx[step.stepIndex] = step
             }
             return byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
@@ -2649,7 +2650,14 @@ extension AntigravitySessionStore {
             || summary.status == .waiting
             || summary.status == .blocked
         guard !isActiveSummary else { return false }
-        if let validatedAt = stepCacheValidatedAtByCascadeId[cascadeId],
+        guard !hasIncompleteSummarySync else { return false }
+        let validatedAt = stepCacheValidatedAtByCascadeId[cascadeId]
+        if let watermark = cacheRevalidationWatermarkAt {
+            guard let validatedAt, validatedAt >= watermark else {
+                return false
+            }
+        }
+        if let validatedAt,
            stepCacheSoftTtlSeconds > 0,
            Date().timeIntervalSince(validatedAt) >= stepCacheSoftTtlSeconds {
             return false
@@ -2664,6 +2672,7 @@ extension AntigravitySessionStore {
     /// cached transcripts, so the next entry into any cached conversation paints in 0ms while
     /// silently running a lightweight incremental delta check against the server.
     internal func markAllStepCachesStaleForRevalidation() {
+        cacheRevalidationWatermarkAt = Date()
         for cid in syncedStepsMarkerByCascadeId.keys {
             stepCacheValidatedAtByCascadeId[cid] = .distantPast
         }
@@ -3315,7 +3324,7 @@ extension AntigravitySessionStore {
                                         KmpLiveChatUpdate(
                                             cascadeId: cascadeId,
                                             steps: partial,
-                                            totalLength: max(knownCount, partial.count),
+                                            totalLength: max(knownCount, CascadeStep.coveredStepExtent(in: partial)),
                                             isSnapshotComplete: false
                                         )
                                     )
@@ -3328,7 +3337,7 @@ extension AntigravitySessionStore {
                                         KmpLiveChatUpdate(
                                             cascadeId: cascadeId,
                                             steps: [],
-                                            totalLength: totalLength ?? max(knownCount, (self.stepsByCascadeId[cascadeId] ?? []).count),
+                                            totalLength: totalLength ?? max(knownCount, CascadeStep.coveredStepExtent(in: self.stepsByCascadeId[cascadeId] ?? [])),
                                             runStatus: runStatus?.jsonName,
                                             isSnapshotComplete: false
                                         )
@@ -3472,7 +3481,7 @@ extension AntigravitySessionStore {
                         }) {
                             var summaryDidMutate = false
                             let prevStepCount = self.summaries[sumIdx].stepCount
-                            let nextStepCount = max(prevStepCount, effectiveRemoteSteps.count)
+                            let nextStepCount = max(prevStepCount, CascadeStep.coveredStepExtent(in: effectiveRemoteSteps))
                             if nextStepCount != prevStepCount {
                                 self.summaries[sumIdx].stepCount = nextStepCount
                                 self.summaries[sumIdx].currentStepIndex = max(1, nextStepCount)
@@ -3540,6 +3549,7 @@ extension AntigravitySessionStore {
                             stillActive = reconciled.stillActive
                             let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: effectiveRemoteSteps)
                             let fallbackProj = self.selectedProject
+                            let effectiveStepExtent = CascadeStep.coveredStepExtent(in: effectiveRemoteSteps)
                             let synth = CascadeSummary(
                                 cascadeId: cascadeId,
                                 title: derivedTitle ?? CascadeSummaryTitleResolver.placeholderTitle,
@@ -3547,14 +3557,14 @@ extension AntigravitySessionStore {
                                 workspaceUri: fallbackProj?.workspaceUri ?? self.selectedWorkspaceUri,
                                 branchName: fallbackProj?.activeBranch ?? "main",
                                 status: reconciled.status,
-                                stepCount: effectiveRemoteSteps.count,
-                                currentStepIndex: max(1, effectiveRemoteSteps.count),
-                                totalSteps: max(1, effectiveRemoteSteps.count),
+                                stepCount: effectiveStepExtent,
+                                currentStepIndex: max(1, effectiveStepExtent),
+                                totalSteps: max(1, effectiveStepExtent),
                                 updatedAt: effectiveRemoteSteps.last(where: { $0.createdAt.timeIntervalSince1970 > 1.0 })?.createdAt ?? Date(),
                                 relativeTimeLabel: "now",
                                 statusSubtitle: AntigravityRPCClient.buildLiveStatusSubtitle(
                                     status: reconciled.status,
-                                    stepCount: effectiveRemoteSteps.count,
+                                    stepCount: effectiveStepExtent,
                                     isUnread: false
                                 ),
                                 isCloud: summaryIsCloud,
