@@ -2559,6 +2559,15 @@ public class AntigravityCoreCoordinator(
                                         monitor.receivedAnyFrame = true
                                         consecutiveStreamFailures = 0
                                         lastBackendActivityAtMs = nowMs
+                                        if (!resolvedIsCloud) {
+                                            val liveTarget = targetUuid?.takeIf { it.isNotBlank() }
+                                                ?: connectionStore.state.value.activeHost?.instanceId
+                                            if (!liveTarget.isNullOrBlank() &&
+                                                !connectionStore.state.value.isLocalHostOnline(liveTarget, null)
+                                            ) {
+                                                connectionStore.markInstanceOnline(instanceUuid = liveTarget)
+                                            }
+                                        }
                                         val prevSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
                                         val prevSubagentWaitings = chatStore.state.value.pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()
                                         val prevSummary = conversationSyncStore.state.value.summaries
@@ -4042,8 +4051,7 @@ public class AntigravityCoreCoordinator(
                 val rotatedByExactName = if (exactName.isNotEmpty()) {
                     instances.firstOrNull {
                         it.uuid != exact.uuid && it.status.isReachable &&
-                            !it.name.trim().equals(exactName, ignoreCase = true) &&
-                            it.sameHostFamily(exactName)
+                            it.matchesRotatedFamily(exactName)
                     }
                 } else {
                     null
@@ -4052,8 +4060,7 @@ public class AntigravityCoreCoordinator(
                 if (trimmedHint.isNotEmpty() && !trimmedHint.equals(exactName, ignoreCase = true)) {
                     val rotatedByHint = instances.firstOrNull {
                         it.uuid != exact.uuid && it.status.isReachable &&
-                            !it.name.trim().equals(trimmedHint, ignoreCase = true) &&
-                            it.sameHostFamily(trimmedHint)
+                            it.matchesRotatedFamily(trimmedHint)
                     }
                     if (rotatedByHint != null) return rotatedByHint.uuid
                 }
@@ -8174,6 +8181,15 @@ public class AntigravityCoreCoordinator(
             relayTargets = relayTargets,
             onStreamActivity = {
                 lastBackendActivityAtMs = currentTimeMillis()
+            },
+            onTargetStreamActivity = { targetUuid ->
+                val liveTarget = targetUuid?.takeIf { it.isNotBlank() } ?: host.instanceId
+                if (liveTarget.isNotBlank() &&
+                    liveTarget != "unpaired" &&
+                    !connectionStore.state.value.isLocalHostOnline(liveTarget, null)
+                ) {
+                    connectionStore.markInstanceOnline(instanceUuid = liveTarget)
+                }
             },
             onStreamError = { err ->
                 handleSummaryStreamError(err)
