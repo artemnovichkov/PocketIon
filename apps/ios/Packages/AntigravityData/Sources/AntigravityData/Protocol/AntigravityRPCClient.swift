@@ -1096,7 +1096,8 @@ public actor AntigravityRPCClient {
         "ReadProject",
         "GetSlashCommands",
         "GetAllWorkflows",
-        "ListMcpPrompts"
+        "ListMcpPrompts",
+        "GetSidecars"
     ]
 
     /// Best-effort workspace file/folder search RPCs that walk disk on Desktop (`RipgrepSearchFiles` /
@@ -2711,7 +2712,11 @@ public actor AntigravityRPCClient {
                 let elapsedMs = Int(Date().timeIntervalSince(callStartedAt) * 1000)
                 Self.logStepSyncDiagnostic("ProxyCommand fail method=\(method) target=\(String(initialTargetUuid.prefix(8))) err=\(errTag) t=\(elapsedMs)ms")
             }
-            if isTransportTimeout && !isNonCriticalMetadataRpc && !isBestEffortSearchRpc && !isTightBudgetTimeout {
+            if isTransportTimeout
+                && !isNonCriticalMetadataRpc
+                && !isBestEffortSearchRpc
+                && !isTightBudgetTimeout
+                && !Self.trajectoryReadMethods.contains(method) {
                 self.resetTransportConnectionPool(
                     reason: "proxy_timeout_\(method)",
                     force: false,
