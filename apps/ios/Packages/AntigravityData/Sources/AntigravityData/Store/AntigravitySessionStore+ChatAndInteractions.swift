@@ -2912,7 +2912,7 @@ extension AntigravitySessionStore {
                let sumIdx = summaries.firstIndex(where: { $0.cascadeId == resolvedCid }) {
                 summaries[sumIdx] = prev
             }
-            approvalFailureByKey[approvalKey] = error.localizedDescription
+            approvalFailureByKey[approvalKey] = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
             return false
         }
     }
@@ -3253,7 +3253,7 @@ extension AntigravitySessionStore {
                     if ProtocolCompatibilityEngine.isInteractionInputNotRegisteredError(error) {
                         interactionExpiredOnHost = true
                     } else {
-                        interactionError = error.localizedDescription
+                        interactionError = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
                     }
                 }
                 await storeRef.removeOutboxEntry(id: entry.id)
