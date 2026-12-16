@@ -2041,6 +2041,7 @@ public struct AgentsSidebarDrawerPanelView: View {
         var lastComputedSnapshotKey: Int?
         var lastStructuralScopeKey: Int?
         var lastRenderedSnapshot: DrawerSidebarSnapshot?
+        var pendingScrollToProjectsAfterStatusReset: Bool = false
     }
 
     /// One row of the drawer's single flat `LazyVStack`. Nesting lazy stacks inside the outer one collapses
@@ -2123,7 +2124,7 @@ public struct AgentsSidebarDrawerPanelView: View {
         hasRecentsSection: Bool,
         recentsGroupId: String,
         recentsDisplayName: String,
-        globalStatusCounts: SidebarTaskStatusCounts,
+        projectsStatusCounts: SidebarTaskStatusCounts,
         effectiveStatusFilter: SidebarQuickStatusFilter?
     ) -> DrawerFlatLayout {
         var entries: [DrawerFlatEntry] = []
@@ -2136,7 +2137,9 @@ public struct AgentsSidebarDrawerPanelView: View {
             isPinnedGroup: Bool,
             isLastProjectInRuntimeSection: Bool
         ) {
-            let isCollapsed = effectiveStatusFilter == nil && searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+            let isCollapsed = (isPinnedGroup || effectiveStatusFilter == nil)
+                && searchQuery.isEmpty
+                && store.isProjectCollapsed(group.id)
             let hasVisibleRows = !isCollapsed && !group.conversations.isEmpty
             let headerIndex = entries.count
             entries.append(
@@ -2210,8 +2213,8 @@ public struct AgentsSidebarDrawerPanelView: View {
 
         let projectsHeaderIndex = entries.count
         entries.append(.projectsSectionHeader(groupBy: groupBy))
-        if !store.displayOptions.archivedOnly && searchQuery.isEmpty && globalStatusCounts.hasAny {
-            entries.append(.statusSummaryBar(counts: globalStatusCounts, activeFilter: effectiveStatusFilter))
+        if !store.displayOptions.archivedOnly && searchQuery.isEmpty && projectsStatusCounts.hasAny {
+            entries.append(.statusSummaryBar(counts: projectsStatusCounts, activeFilter: effectiveStatusFilter))
         }
 
         // Project Groups & Conversations honoring DisplayOptions.groupBy:
@@ -2996,36 +2999,32 @@ public struct AgentsSidebarDrawerPanelView: View {
             let rawUnpinnedProjects = (store.displayOptions.archivedOnly || groupBy == .none)
                 ? sections.projects
                 : sections.projects.filter { !store.isProjectPinned($0.id) }
-            let globalStatusCounts: SidebarTaskStatusCounts = {
+            // Quick status filter sits under `Projects` and scopes strictly to `Projects` + `Recents`
+            // (or unpinned flat `Conversations` when ungrouped) so `Pinned` stays fixed and visible above it.
+            let projectsStatusCounts: SidebarTaskStatusCounts = {
                 if store.displayOptions.archivedOnly || !searchQuery.isEmpty {
                     return .empty
                 }
-                var total = Self.countStatuses(in: rawPinnedRows)
                 if groupBy == .none {
-                    total = total + Self.countStatuses(in: sections.flat)
-                } else {
-                    for group in sections.projects {
-                        total = total + group.statusCounts
-                    }
-                    total = total + Self.countStatuses(in: sections.recents)
+                    return Self.countStatuses(in: sections.flat)
                 }
-                return total
+                var total = SidebarTaskStatusCounts.empty
+                for group in rawUnpinnedProjects {
+                    total = total + group.statusCounts
+                }
+                return total + Self.countStatuses(in: sections.recents)
             }()
             let effectiveStatusFilter: SidebarQuickStatusFilter? = {
                 guard !store.displayOptions.archivedOnly,
                       searchQuery.isEmpty,
                       let filter = activeStatusFilter,
-                      globalStatusCounts.count(for: filter) > 0 else {
+                      projectsStatusCounts.count(for: filter) > 0 else {
                     return nil
                 }
                 return filter
             }()
-            let pinnedRows = effectiveStatusFilter.map { filter in
-                rawPinnedRows.filter { $0.statusCategory == filter }
-            } ?? rawPinnedRows
-            let pinnedProjectGroups = effectiveStatusFilter.map { filter in
-                rawPinnedProjectGroups.compactMap { $0.filtered(by: filter) }
-            } ?? rawPinnedProjectGroups
+            let pinnedRows = rawPinnedRows
+            let pinnedProjectGroups = rawPinnedProjectGroups
             let unpinnedProjects = effectiveStatusFilter.map { filter in
                 rawUnpinnedProjects.compactMap { $0.filtered(by: filter) }
             } ?? rawUnpinnedProjects
@@ -3036,7 +3035,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 sections.recents.filter { $0.statusCategory == filter }
             } ?? sections.recents
             let hasPinnedSection = !pinnedRows.isEmpty || !pinnedProjectGroups.isEmpty
-            let isPinnedCollapsed = effectiveStatusFilter == nil && searchQuery.isEmpty && store.isPinnedSectionCollapsed
+            let isPinnedCollapsed = searchQuery.isEmpty && store.isPinnedSectionCollapsed
             let pinnedEntryCount = pinnedRows.count + pinnedProjectGroups.count
             let pinnedStatusCounts = pinnedProjectGroups.reduce(Self.countStatuses(in: pinnedRows)) { $0 + $1.statusCounts }
             let recentsGroupId = AntigravityCloudDetector.noProjectDisplayName
@@ -3055,7 +3054,13 @@ public struct AgentsSidebarDrawerPanelView: View {
                 uniqueKeysWithValues: (pinnedProjectGroups + unpinnedProjects).map { ($0.id, $0) }
             )
             let eligibleStickyProjectIds: Set<String> = Set(
-                (pinnedProjectGroups + unpinnedProjects)
+                pinnedProjectGroups
+                    .filter { group in
+                        let collapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+                        return !collapsed && !group.conversations.isEmpty
+                    }
+                    .map(\.id)
+                + unpinnedProjects
                     .filter { group in
                         let collapsed = effectiveStatusFilter == nil && searchQuery.isEmpty && store.isProjectCollapsed(group.id)
                         return !collapsed && !group.conversations.isEmpty
@@ -3074,7 +3079,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 hasRecentsSection: hasRecentsSection,
                 recentsGroupId: recentsGroupId,
                 recentsDisplayName: recentsDisplayName,
-                globalStatusCounts: globalStatusCounts,
+                projectsStatusCounts: projectsStatusCounts,
                 effectiveStatusFilter: effectiveStatusFilter
             )
 
@@ -3276,6 +3281,12 @@ public struct AgentsSidebarDrawerPanelView: View {
             .onChange(of: drawerScrollResetKey, initial: true) { _, newKey in
                 stickyTracker.syncResetKey(newKey)
             }
+            .task(id: drawerScrollResetKey) {
+                guard sideEffectState.pendingScrollToProjectsAfterStatusReset else { return }
+                sideEffectState.pendingScrollToProjectsAfterStatusReset = false
+                await Task.yield()
+                scrollProxy.scrollTo("section-projects", anchor: .top)
+            }
             .onChange(of: effectiveStatusFilter) { _, newFilter in
                 if newFilter == nil && activeStatusFilter != nil {
                     activeStatusFilter = nil
@@ -3297,7 +3308,6 @@ public struct AgentsSidebarDrawerPanelView: View {
                                 isPinnedCollapsed: isPinnedCollapsed,
                                 pinnedEntryCount: pinnedEntryCount,
                                 pinnedStatusCounts: pinnedStatusCounts,
-                                isStatusFiltered: effectiveStatusFilter != nil,
                                 isSticky: true,
                                 onCollapseFromSticky: {
                                     scrollProxy.scrollTo("section-pinned", anchor: .top)
@@ -3329,7 +3339,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                                 group,
                                 nestedUnderRuntime: isNested,
                                 isPinnedGroup: isPinnedGroup,
-                                isStatusFiltered: effectiveStatusFilter != nil,
+                                isStatusFiltered: !isPinnedGroup && effectiveStatusFilter != nil,
                                 isSticky: true
                             )
                             .overlay(alignment: .leading) {
@@ -3506,6 +3516,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 sideEffectState.openSideEffectTask = nil
                 preloadCoalescer.reset()
                 stickyTracker.reset()
+                sideEffectState.pendingScrollToProjectsAfterStatusReset = false
                 activeStatusFilter = nil
             }
         }
@@ -3516,11 +3527,13 @@ public struct AgentsSidebarDrawerPanelView: View {
             sideEffectState.copiedFeedbackTask = nil
             sideEffectState.prewarmSnapshotTask?.cancel()
             sideEffectState.prewarmSnapshotTask = nil
+            sideEffectState.pendingScrollToProjectsAfterStatusReset = false
             preloadCoalescer.reset()
             activeStatusFilter = nil
         }
         .onChange(of: searchQuery) { _, newValue in
             stickyTracker.reset()
+            sideEffectState.pendingScrollToProjectsAfterStatusReset = false
             if !newValue.isEmpty {
                 activeStatusFilter = nil
             }
@@ -3723,7 +3736,7 @@ public struct AgentsSidebarDrawerPanelView: View {
             if activeFilter != nil {
                 Button {
                     AntigravityHaptics.selection()
-                    activeStatusFilter = nil
+                    updateStatusFilter(nil)
                 } label: {
                     Text(lang.t("All", "全部"))
                         .font(.system(size: 12, weight: .medium))
@@ -3756,7 +3769,7 @@ public struct AgentsSidebarDrawerPanelView: View {
         let isDimmed = activeFilter != nil && !isSelected
         return Button {
             AntigravityHaptics.selection()
-            activeStatusFilter = isSelected ? nil : filter
+            updateStatusFilter(isSelected ? nil : filter)
         } label: {
             HStack(spacing: 4.5) {
                 icon()
@@ -3780,25 +3793,27 @@ public struct AgentsSidebarDrawerPanelView: View {
         .accessibilityIdentifier(accessibilityId)
     }
 
+    private func updateStatusFilter(_ nextFilter: SidebarQuickStatusFilter?) {
+        if activeStatusFilter != nextFilter {
+            sideEffectState.pendingScrollToProjectsAfterStatusReset = stickyTracker.currentScrollOffsetY > 4
+        }
+        activeStatusFilter = nextFilter
+    }
+
     private func drawerPinnedSectionHeader(
         isPinnedCollapsed: Bool,
         pinnedEntryCount: Int,
         pinnedStatusCounts: SidebarTaskStatusCounts = .empty,
-        isStatusFiltered: Bool = false,
         isSticky: Bool,
         onCollapseFromSticky: (() -> Void)? = nil
     ) -> some View {
         let pinnedLabel = lang.t("Pinned", "已置顶")
         let toggleAction: () -> Void = {
             AntigravityHaptics.selection()
-            if isStatusFiltered {
-                activeStatusFilter = nil
-            } else {
-                let collapsing = !isPinnedCollapsed
-                store.togglePinnedSectionCollapsedPersisted()
-                if collapsing && isSticky {
-                    onCollapseFromSticky?()
-                }
+            let collapsing = !isPinnedCollapsed
+            store.togglePinnedSectionCollapsedPersisted()
+            if collapsing && isSticky {
+                onCollapseFromSticky?()
             }
         }
         return HStack(spacing: 2) {
@@ -3926,7 +3941,7 @@ public struct AgentsSidebarDrawerPanelView: View {
     ) -> some View {
         let toggleAction: () -> Void = {
             if isStatusFiltered {
-                activeStatusFilter = nil
+                updateStatusFilter(nil)
             } else {
                 store.toggleProjectCollapsedPersisted(recentsGroupId)
             }
@@ -4077,7 +4092,6 @@ public struct AgentsSidebarDrawerPanelView: View {
                 isPinnedCollapsed: isCollapsed,
                 pinnedEntryCount: entryCount,
                 pinnedStatusCounts: statusCounts,
-                isStatusFiltered: isStatusFiltered,
                 isSticky: false
             )
             .modifier(
@@ -4149,7 +4163,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 group,
                 nestedUnderRuntime: nestedUnderRuntime,
                 isPinnedGroup: isPinnedGroup,
-                isStatusFiltered: isStatusFiltered,
+                isStatusFiltered: !isPinnedGroup && isStatusFiltered,
                 isSticky: false
             )
             .padding(.top, 2)
@@ -4239,7 +4253,8 @@ public struct AgentsSidebarDrawerPanelView: View {
         isStatusFiltered: Bool = false,
         isSticky: Bool
     ) -> some View {
-        let isCollapsed = !isStatusFiltered && searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+        let isEffectivelyStatusFiltered = isStatusFiltered && !isPinnedGroup
+        let isCollapsed = !isEffectivelyStatusFiltered && searchQuery.isEmpty && store.isProjectCollapsed(group.id)
         let isProjectPinned = isPinnedGroup || store.isProjectPinned(group.id)
         let leadingIconName: String = {
             if nestedUnderRuntime {
@@ -4256,8 +4271,8 @@ public struct AgentsSidebarDrawerPanelView: View {
             : ""
         return HStack(spacing: 2) {
             Button {
-                if isStatusFiltered {
-                    activeStatusFilter = nil
+                if isEffectivelyStatusFiltered {
+                    updateStatusFilter(nil)
                 } else if !group.conversations.isEmpty {
                     store.toggleProjectCollapsedPersisted(group.id)
                 } else if let onSelectProject {
@@ -4376,8 +4391,8 @@ public struct AgentsSidebarDrawerPanelView: View {
 
             if !group.conversations.isEmpty {
                 Button {
-                    if isStatusFiltered {
-                        activeStatusFilter = nil
+                    if isEffectivelyStatusFiltered {
+                        updateStatusFilter(nil)
                     } else {
                         store.toggleProjectCollapsedPersisted(group.id)
                     }
