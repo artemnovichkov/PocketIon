@@ -1476,7 +1476,7 @@ public struct CascadeChatViewController: View {
                         isPendingDraftSendBlocked: isPendingDraftSendBlocked
                     )
                     .padding(.horizontal, 14)
-                    .padding(.top, 6)
+                    .padding(.top, PocketIonSpacing.s12)
                     .padding(.bottom, 2)
                 }
             }
@@ -2774,7 +2774,7 @@ public struct CascadeChatViewController: View {
                                         isPendingDraftSendBlocked: isPendingDraftSendBlocked
                                     )
                                     .padding(.horizontal, 14)
-                                    .padding(.top, 6)
+                                    .padding(.top, PocketIonSpacing.s12)
                                     .padding(.bottom, 2)
                                 }
                             }
