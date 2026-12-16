@@ -31,6 +31,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -118,7 +119,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-new-conversation").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer-automations").assertIsDisplayed()
-        composeRule.onNodeWithTag("drawer-customizations").assertIsDisplayed().assertTextContains("Plugins")
+        composeRule.onNodeWithTag("drawer-customizations").assertIsDisplayed().assertTextContains("Rules & skills")
         composeRule.onNodeWithTag("project-header-ledger-svc").assertIsDisplayed()
         composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer-settings").assertIsDisplayed()
@@ -136,7 +137,7 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("display-options-sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("option-group-by").assertIsDisplayed()
-        composeRule.onNodeWithTag("sort-dropdown-menu").assertIsDisplayed()
+        composeRule.onNodeWithTag("option-sort-by").assertIsDisplayed()
         val beforeAutoPin = coordinator.workspaceStore.state.value.displayOptions.autoPinOnMessage
         composeRule.onNodeWithTag("switch-auto-pin").performClick()
         assertEquals(!beforeAutoPin, coordinator.workspaceStore.state.value.displayOptions.autoPinOnMessage)
@@ -144,7 +145,6 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-mark-all-read").performClick()
         assertEquals(0, coordinator.syncState.value.summaries.count { it.isUnread })
 
-        composeRule.onNodeWithTag("sheet-reset-btn").performClick()
         assertEquals(false, coordinator.workspaceStore.state.value.displayOptions.archivedOnly)
     }
 
@@ -159,7 +159,6 @@ class AndroidInteractiveE2eTest {
         }
 
         composeRule.onNodeWithTag("context-menu-sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("context-preview-card").assertIsDisplayed()
         composeRule.onNodeWithTag("action-pin").assertIsDisplayed()
         composeRule.onNodeWithTag("action-archive").assertIsDisplayed()
 
@@ -322,8 +321,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("card-artifact-plan").assertIsDisplayed()
         composeRule.onNodeWithTag("card-task-progress-7seg").assertIsDisplayed()
         composeRule.onNodeWithTag("card-command-approval").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-pill-permissions").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed()
 
         // Approve command gate via biometric callback
         composeRule.onNodeWithTag("btn-command-allow-biometric").performClick()
@@ -586,12 +584,10 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        composeRule.onNodeWithTag("plan-comments-badge").assertIsDisplayed()
-        composeRule.onNodeWithTag("plan-paused-banner").assertIsDisplayed()
-        composeRule.onNodeWithTag("plan-pending-comment-card").assertIsDisplayed()
-        composeRule.onNodeWithTag("selection-callout-comment").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-plan-send-comments").performClick()
-        assertTrue(coordinator.reviewStore.state.value.planCommentsSentCount >= 2)
+        // Board 113 v2 Plan Review: clean full-bleed plan with single Approve plan CTA (no unverified inline comments)
+        composeRule.onNodeWithTag("btn-back-from-plan").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-plan-proceed").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
     }
 
     @Test
@@ -682,8 +678,8 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // Dedicated top-bar Artifacts button + concise single-line overflow menu
-        composeRule.onNodeWithTag("btn-chat-artifacts").assertIsDisplayed()
+        // v2 Board 051/066 top-bar diff chip + concise single-line overflow menu carrying Artifacts & Overview
+        composeRule.onNodeWithTag("chat-diff-pill").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-chat-more").performClick()
         composeRule.onNodeWithTag("chat-more-menu").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("chat-menu-overview").fetchSemanticsNodes().size)
@@ -692,6 +688,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("chat-menu-archive").assertIsDisplayed()
         composeRule.onNodeWithTag("chat-menu-copy-id").assertIsDisplayed()
         composeRule.onNodeWithText("Copy ID").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-chat-artifacts").assertIsDisplayed()
 
         // Removed legacy / verbose items must never reappear in the simplified chat header menu
         listOf(
@@ -711,10 +708,9 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // Dismiss menu cleanly, then open Artifacts sheet directly from header button
-        composeRule.onNodeWithTag("chat-menu-copy-id").performClick()
-        composeRule.waitForIdle()
+        // Open Artifacts sheet directly from overflow menu
         composeRule.onNodeWithTag("btn-chat-artifacts").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("sheet-conversation-overview").assertIsDisplayed()
         composeRule.onNodeWithText("Artifacts").assertIsDisplayed()
         composeRule.onNodeWithTag("artifacts-filter-strip").assertIsDisplayed()
@@ -815,26 +811,20 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // Open Display Options from Sidebar Drawer -> sort menu starts collapsed
+        // Open Display Options from Sidebar Drawer -> Board 029 inline M3 segmented controls
         composeRule.onNodeWithTag("btn-display-options").performClick()
         composeRule.onNodeWithTag("option-sort-by").assertIsDisplayed()
-        assertEquals(0, composeRule.onAllNodesWithTag("sort-dropdown-menu").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed()
 
-        // Expand sort menu -> selecting 'Title' updates displayOptions and collapses menu
-        composeRule.onNodeWithTag("option-sort-by").performClick()
-        composeRule.onNodeWithTag("sort-dropdown-menu").assertIsDisplayed()
-        composeRule.onNodeWithTag("sort-option-title").performClick()
+        // Selecting 'Title' in Sort segmented control updates displayOptions immediately
+        composeRule.onNodeWithText("Title", useUnmergedTree = true).performClick()
         assertEquals(
             ConversationSortField.TITLE,
             coordinator.workspaceStore.state.value.displayOptions.sortBy,
         )
-        assertEquals(0, composeRule.onAllNodesWithTag("sort-dropdown-menu").fetchSemanticsNodes().size)
 
-        // Re-expand -> tapping Group by updates grouping and closes dropdown
-        composeRule.onNodeWithTag("option-sort-by").performClick()
-        composeRule.onNodeWithTag("sort-dropdown-menu").assertIsDisplayed()
-        composeRule.onNodeWithTag("option-group-by").performClick()
-        assertEquals(0, composeRule.onAllNodesWithTag("sort-dropdown-menu").fetchSemanticsNodes().size)
+        // Selecting 'Host' in Group segmented control updates grouping immediately
+        composeRule.onNodeWithText("Host", useUnmergedTree = true).performClick()
         assertEquals(
             DisplayGroupBy.HOST,
             coordinator.workspaceStore.state.value.displayOptions.groupBy,
@@ -965,10 +955,10 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
         composeRule.onNodeWithTag("home-composer-input").assertTextContains("/plan /grill-me ")
 
-        // Dismiss button closes popup cleanly
+        // Clearing input closes popup cleanly
         composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/")
         composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-slash-dismiss").performClick()
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("")
         composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
     }
 
@@ -1021,8 +1011,8 @@ class AndroidInteractiveE2eTest {
             kotlin.math.abs(branchBoundsAfter.top - branchBoundsBefore.top) <= 4f,
         )
 
-        // Dismiss button closes popup and restores needs-approval banner cleanly
-        composeRule.onNodeWithTag("composer-mention-dismiss").performClick()
+        // Clearing input closes popup and restores needs-approval banner cleanly
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("")
         composeRule.onNodeWithTag("composer-mention-popup").assertDoesNotExist()
         composeRule.onNodeWithTag("home-needs-approval-banner").assertIsDisplayed()
     }
@@ -1535,7 +1525,7 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
 
         // Header shows the workspace-relative path, never the absolute host path.
-        composeRule.onNodeWithTag("embed-display-path").assertTextEquals(" · docs/specs/report.docx")
+        composeRule.onNodeWithTag("embed-display-path").assertTextEquals("docs/specs/report.docx")
 
         // Long-press copies the full path for use on the computer.
         composeRule.onNodeWithTag("embed-display-path").performTouchInput { longClick() }
@@ -1646,7 +1636,7 @@ class AndroidInteractiveE2eTest {
 
         // Must render calm offline waiting card, NOT the red "Could not load trajectory steps" error card
         composeRule.onNodeWithTag("chat-empty-history-card").assertIsDisplayed()
-        composeRule.onNodeWithText("mbp01a2b3c-dark-ray is offline").assertIsDisplayed()
+        composeRule.onAllNodesWithText("mbp01a2b3c-dark-ray is offline").onFirst().assertIsDisplayed()
         composeRule.onNodeWithText("Check Again").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("chat-step-load-error-card").fetchSemanticsNodes().size)
 
@@ -2526,7 +2516,7 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-retry-101", useUnmergedTree = true).fetchSemanticsNodes().size)
 
         // Expand technical details inside the expanded disclosure card
-        composeRule.onNodeWithText("Show details", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithTag("btn-step-error-toggle-101", useUnmergedTree = true).performClick()
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-102"))
         }
@@ -2994,6 +2984,9 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("chip-step-plan-$groupId", useUnmergedTree = true).assertIsDisplayed()
             composeRule.onNodeWithTag("chip-step-plan-$groupId", useUnmergedTree = true).performClick()
             composeRule.waitForIdle()
+            if (listExists) {
+                composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText(expectedRowTitle))
+            }
             composeRule.onNodeWithTag("card-step-plan-$groupId", useUnmergedTree = true).assertIsDisplayed()
             composeRule.onNodeWithText(expectedRowTitle, useUnmergedTree = true).assertIsDisplayed()
         }
@@ -3188,8 +3181,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("request_review"))
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
-        composeRule.onNodeWithText("Permissions for this conversation", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("From settings", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Permissions", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("This conversation only.", substring = true, useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").performClick()
         composeRule.waitForIdle()
@@ -3210,7 +3203,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithContentDescription("Permissions Turbo", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
-        composeRule.onNodeWithText("Remote Permissions", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Remote permissions", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("preset-option-auto").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("preset-option-request_review").performClick()
         composeRule.waitForIdle()
@@ -3296,7 +3289,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("drawer-settings").performClick()
         composeRule.onNodeWithTag("banner-settings-connection-alert").assertIsDisplayed()
         composeRule.onNodeWithTag("row-settings-hosts").performClick()
-        composeRule.onNodeWithText("Host Offline: MacBook Pro", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Local Host Offline", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("MacBook Pro", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-reconnect-host").assertIsDisplayed()
     }
 
@@ -3535,7 +3529,7 @@ class AndroidInteractiveE2eTest {
         )
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chat-empty-history-card").assertIsDisplayed()
-        composeRule.onNodeWithText("No internet connection", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("No internet connection", useUnmergedTree = true).onFirst().assertIsDisplayed()
         composeRule.onNodeWithTag("btn-chat-reload-empty").performClick()
         assertEquals(3, retryTapCount)
     }
@@ -4095,8 +4089,12 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Offline header subtitle is tappable to trigger reconnect, and Queued strip stays visible while offline
+        // 1. Offline header subtitle opens Where-This-Runs popover with Reconnect action, and Queued strip stays visible while offline
         composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat-host-info-popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-host-popover-reconnect").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         assertEquals(1, reconnectClickCount)
         composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
         composeRule.onNodeWithText("预期", useUnmergedTree = true).assertIsDisplayed()
@@ -4487,23 +4485,13 @@ class AndroidInteractiveE2eTest {
 
         // 1. Borderless Working… indicator replaces old boxed loading card while streaming
         composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
-        composeRule.onNodeWithText("Working…", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("Working…", useUnmergedTree = true).onFirst().assertIsDisplayed()
 
-        // 2. Adaptive Chat composer starts collapsed as 50dp running capsule (Stop reachable immediately),
-        //    and expands on tap to reveal full inline model + effort, compact shield icon, and Stop button.
+        // 2. Adaptive v2 3-part Chat composer keeps Stop & `+` Add Context reachable immediately
         composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
         composeRule.onNodeWithTag("composer-text-input").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
-        val modelNameNode = composeRule.onNodeWithText("Gemini 4 Neon", useUnmergedTree = true)
-        modelNameNode.assertIsDisplayed()
-        val modelBounds = modelNameNode.fetchSemanticsNode().boundsInRoot
-        assertTrue(
-            "Model name must have full horizontal width (not squished by Spacer), got ${modelBounds.width}px",
-            modelBounds.width >= 60f,
-        )
-        composeRule.onNodeWithText("Extra High", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-pill-permissions").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed()
         composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
 
         // 3. User bubble displays attached chip + Copy/Revert footer, completed assistant displays Copy + Thumbs Up/Down footer
@@ -4552,7 +4540,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("composer-text-input").performTextInput("followup")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
-        coordinator.chatStore.setDraftInputText("")
+        composeRule.onNodeWithTag("composer-text-input").performTextReplacement("")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
 
@@ -5124,15 +5112,17 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-sidebar").performClick()
         composeRule.onNodeWithTag("drawer-settings").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Antigravity Cloud", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Antigravity Cloud", substring = true, useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("row-settings-hosts").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Connected: Antigravity Cloud", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Connected to Antigravity Cloud", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Reconnect Local", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-reconnect-host").assertIsDisplayed()
         composeRule.onNodeWithText("Host Offline: Mac Mini", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithText("Mac Mini", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Offline", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("offline", substring = true, ignoreCase = true, useUnmergedTree = true)
+            .onFirst()
+            .assertIsDisplayed()
         composeRule.onNodeWithText("Ver 2.36.0", useUnmergedTree = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
@@ -5322,7 +5312,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("banner-settings-connection-alert").assertIsDisplayed()
         composeRule.onNodeWithTag("row-settings-hosts").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Host Offline: devmac01a2-dark-ray", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Local Host Offline", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("devmac01a2-dark-ray", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText(
             "Desktop offline or tunnel disconnected",
             substring = true,
@@ -5396,7 +5387,9 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("home-approval-item-cas-rate-limiter").performClick()
             composeRule.waitForIdle()
         }
-        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ctx-menu-model").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("model-row-MODEL_CLAUDE_5_5_OPUS_THINKING").performScrollTo().performClick()
@@ -5525,45 +5518,41 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Local session of shared project name -> icon-only leading badge with "local" semantics
-        composeRule.onNodeWithTag("chat-env-badge")
+        // 1. Local session of shared project name -> tappable header subtitle with "local" semantics & Where-This-Runs popover
+        composeRule.onNodeWithTag("btn-chat-header-host-info")
             .assertIsDisplayed()
             .assert(hasStateDescription("local"))
         composeRule.onNodeWithTag("chat-header-divider")
             .assertIsDisplayed()
             .assert(hasStateDescription("local"))
-        val localBadgeBounds = composeRule.onNodeWithTag("chat-env-badge").getUnclippedBoundsInRoot()
-        assertTrue(
-            "Local environment icon badge should stay compact without text label (got ${localBadgeBounds.right - localBadgeBounds.left})",
-            (localBadgeBounds.right - localBadgeBounds.left) in 20.dp..36.dp,
-        )
-        // Tapping the corner-`i` badge opens the floating device popover with full untruncated hostname, and close dismisses it.
-        composeRule.onNodeWithTag("chat-env-badge").performClick()
+        // Tapping header subtitle opens the floating Where-This-Runs popover with full untruncated hostname, and re-tapping dismisses it.
+        composeRule.onNodeWithTag("btn-chat-header-host-info").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chat-host-info-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("chat-host-popover-hostname")
             .assertIsDisplayed()
             .assertTextEquals("devstation-mac-mini-long-relay-slug")
-        composeRule.onNodeWithTag("btn-host-popover-close").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("btn-chat-header-host-info").performClick()
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("chat-host-info-popover").fetchSemanticsNodes().size)
 
-        // 2. Switch to Cloud session of the exact same project name -> badge switches to "cloud"
+        // 2. Switch to Cloud session of the exact same project name -> subtitle & divider switch to "cloud" with compact cloud icon badge
         coordinator.chatStore.setActiveCascade(cloudCid)
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chat-env-badge")
+        composeRule.onNodeWithTag("btn-chat-header-host-info")
             .assertIsDisplayed()
             .assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("chat-env-badge", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("chat-header-divider")
             .assertIsDisplayed()
             .assert(hasStateDescription("cloud"))
-        val cloudBadgeBounds = composeRule.onNodeWithTag("chat-env-badge").getUnclippedBoundsInRoot()
+        val cloudBadgeBounds = composeRule.onNodeWithTag("chat-env-badge", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue(
             "Cloud environment icon badge should stay compact without text label (got ${cloudBadgeBounds.right - cloudBadgeBounds.left})",
-            (cloudBadgeBounds.right - cloudBadgeBounds.left) in 20.dp..36.dp,
+            (cloudBadgeBounds.right - cloudBadgeBounds.left) in 10.dp..24.dp,
         )
 
-        // 3. When host goes offline, badge opens popover with Reconnect button, and subtitle button still triggers direct reconnect
+        // 3. When host goes offline, subtitle shows amber offline badge & opens popover with Reconnect button, and top offline strip Retry also reconnects
         coordinator.chatStore.setActiveCascade(localCid)
         coordinator.connectionStore.seedVerificationConnection(
             activeHost = localHost.copy(isOnline = false),
@@ -5576,17 +5565,19 @@ class AndroidInteractiveE2eTest {
             errorMessage = "devstation-mac-mini-long-relay-slug is offline",
         )
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chat-env-badge")
+        composeRule.onNodeWithTag("btn-chat-header-reconnect")
             .assertIsDisplayed()
             .assert(hasStateDescription("local"))
             .performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat-env-badge", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("chat-host-info-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-host-popover-reconnect").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(1, reconnectClicks)
         assertEquals(0, composeRule.onAllNodesWithTag("chat-host-info-popover").fetchSemanticsNodes().size)
-        composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Retry", useUnmergedTree = true).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         assertEquals(2, reconnectClicks)
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
@@ -5647,7 +5638,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-scan-new-qr").assertIsDisplayed()
         composeRule.onNodeWithTag("row-settings-hosts").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Pair via QR Code").assertIsDisplayed()
+        composeRule.onNodeWithText("Scan New QR").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-settings-subpage-back").performClick()
         composeRule.waitForIdle()
 
@@ -5846,7 +5837,7 @@ class AndroidInteractiveE2eTest {
         // 3. Switch `Group by` to `Local / Cloud` (DisplayGroupBy.HOST) -> Local & Cloud headers render with nested project indentation
         composeRule.onNodeWithTag("btn-display-options").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("option-group-by-host").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(DisplayGroupBy.HOST, coordinator.workspaceStore.state.value.displayOptions.groupBy)
         composeRule.onNodeWithTag("display-options-scrim").performTouchInput { click(Offset(width / 2f, 24f)) }
@@ -5881,7 +5872,7 @@ class AndroidInteractiveE2eTest {
         // 4. Switch `Group by` to `None` -> flat conversation list with no runtime or project headers
         composeRule.onNodeWithTag("btn-display-options").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("option-group-by-none").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(DisplayGroupBy.NONE, coordinator.workspaceStore.state.value.displayOptions.groupBy)
         composeRule.onNodeWithTag("display-options-scrim").performTouchInput { click(Offset(width / 2f, 24f)) }
@@ -6358,8 +6349,9 @@ class AndroidInteractiveE2eTest {
         // Defaults to first online host ("Windows-Workstation") with clear Desktop/Cloud radio cards
         composeRule.onNodeWithTag("runtime-local").assertIsDisplayed().assertIsSelected()
         composeRule.onNodeWithTag("runtime-cloud").assertIsDisplayed().assertIsNotSelected()
-        composeRule.onNodeWithTag("btn-switch-desktop-host").assertIsDisplayed()
-        composeRule.onNodeWithText("Windows-Workstation").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-switch-desktop-host")
+            .assertIsDisplayed()
+            .assertTextContains("Windows-Workstation", substring = true)
         assertEquals(0, composeRule.onAllNodesWithText("MacBook Pro", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("source-github").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("source-drive").fetchSemanticsNodes().size)
@@ -6385,7 +6377,9 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("host-option-linux-box-2").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Linux-DevBox").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-switch-desktop-host")
+            .assertIsDisplayed()
+            .assertTextContains("Linux-DevBox", substring = true)
 
         // Typing only a folder path enables Create and derives the project name cleanly
         composeRule.onNodeWithTag("input-local-folder-path").performScrollTo().performTextInput("/Users/dev/code/sample-svc")
@@ -6613,47 +6607,45 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // Starts in consolidated Request Review default policy
-        composeRule.onNodeWithTag("composer-pill-permissions")
-            .assertIsDisplayed()
-            .assert(hasStateDescription("request_review"))
-        composeRule.onNodeWithContentDescription("Permissions Request Review").assertIsDisplayed()
+        // Starts in consolidated Request Review default policy (Board 098: Permissions lives inside `+` sheet)
+        val cid = coordinator.chatState.value.activeCascadeId
+        assertEquals(
+            AgentPermissionPreset.REQUEST_REVIEW,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = cid, isRemote = false),
+        )
 
-        // Switch to Auto -> composer permissions trigger updates live
-        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        // Switch to Auto via `+` -> Permissions
+        composeRule.onNodeWithTag("composer-btn-add-context").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ctx-menu-permission").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodes(
-                hasTestTag("composer-pill-permissions").and(hasStateDescription("auto")),
-            ).fetchSemanticsNodes().isNotEmpty()
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = cid, isRemote = false) == AgentPermissionPreset.AUTO
         }
-        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("auto"))
-        composeRule.onNodeWithContentDescription("Permissions Auto").assertIsDisplayed()
 
-        // Switch to Turbo -> composer permissions trigger updates live
-        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        // Switch to Turbo via `+` -> Permissions
+        composeRule.onNodeWithTag("composer-btn-add-context").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ctx-menu-permission").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-turbo").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodes(
-                hasTestTag("composer-pill-permissions").and(hasStateDescription("turbo")),
-            ).fetchSemanticsNodes().isNotEmpty()
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = cid, isRemote = false) == AgentPermissionPreset.TURBO
         }
-        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("turbo"))
-        composeRule.onNodeWithContentDescription("Permissions Turbo").assertIsDisplayed()
 
-        // Switch to Request Review -> composer permissions trigger updates live
-        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        // Switch back to Request Review via `+` -> Permissions
+        composeRule.onNodeWithTag("composer-btn-add-context").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ctx-menu-permission").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-request_review").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodes(
-                hasTestTag("composer-pill-permissions").and(hasStateDescription("request_review")),
-            ).fetchSemanticsNodes().isNotEmpty()
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = cid, isRemote = false) == AgentPermissionPreset.REQUEST_REVIEW
         }
-        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("request_review"))
-        composeRule.onNodeWithContentDescription("Permissions Request Review").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
@@ -6766,17 +6758,19 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("global-search-sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("search-input").assertIsDisplayed()
 
-        // 2. Typing filters conversations and shows Clear button (single match hides trailing divider)
+        // 2. Typing filters conversations and shows Clear button
         composeRule.onNodeWithTag("search-input").performTextInput("Settlement")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-clear-search").assertIsDisplayed()
-        composeRule.onNodeWithText("Fix flaky TestSettlementBatch", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("search-result-divider-cas-flaky-settlement").assertDoesNotExist()
+        composeRule.onNodeWithTag("search-result-cas-flaky-settlement")
+            .assertIsDisplayed()
+            .assertTextContains("Fix flaky TestSettlementBatch", substring = true)
+        assertEquals(0, composeRule.onAllNodesWithTag("search-result-cas-rate-limiter").fetchSemanticsNodes().size)
 
-        // 3. Clearing query restores recent conversations and re-materializes the row divider
+        // 3. Clearing query restores recent conversations
         composeRule.onNodeWithTag("btn-clear-search").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("search-result-divider-cas-flaky-settlement").assertIsDisplayed()
+        composeRule.onNodeWithTag("search-result-cas-rate-limiter").assertIsDisplayed()
 
         // 4. Leading Back arrow dismisses the M3 search sheet cleanly
         composeRule.onNodeWithTag("btn-close-search").assertIsDisplayed().performClick()
@@ -6788,7 +6782,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-search").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("global-search-sheet").assertIsDisplayed()
-        composeRule.onNodeWithText("Fix flaky TestSettlementBatch", substring = true).performClick()
+        composeRule.onNodeWithTag("search-result-cas-flaky-settlement").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("global-search-sheet").assertDoesNotExist()
         composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
@@ -7143,7 +7137,7 @@ class AndroidInteractiveE2eTest {
             coordinator.chatStore.applyLiveSteps(cid, activeTailSteps)
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Working…", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("Working…", substring = true, useUnmergedTree = true).onFirst().assertIsDisplayed()
         composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
 
         // 3. Inter-step gap: once the trailing tool finishes DONE while the session is still streaming,
@@ -7153,7 +7147,7 @@ class AndroidInteractiveE2eTest {
             coordinator.chatStore.applyLiveSteps(cid, gapTailSteps)
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Working…", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("Working…", substring = true, useUnmergedTree = true).onFirst().assertIsDisplayed()
         composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
 
         // 4. Once the session completes, the trailing group settles cleanly into "Worked for".
@@ -8154,24 +8148,16 @@ class AndroidInteractiveE2eTest {
         }
 
         val chatInputBounds = composeRule.onNodeWithTag("composer-text-input").getUnclippedBoundsInRoot()
-        val chatModelBounds = composeRule.onNodeWithTag("composer-pill-model").getUnclippedBoundsInRoot()
-        val chatPermBounds = composeRule.onNodeWithTag("composer-pill-permissions").getUnclippedBoundsInRoot()
 
         assertTrue(
             "Chat input tap zone should be >= 38dp tall, got ${chatInputBounds.bottom - chatInputBounds.top}",
             (chatInputBounds.bottom - chatInputBounds.top) >= 38.dp,
         )
-        assertTrue(
-            "Chat model selector must stay cleanly separated below input zone: modelTop=${chatModelBounds.top}, inputBottom=${chatInputBounds.bottom}",
-            chatModelBounds.top >= chatInputBounds.bottom + 6.dp,
-        )
-        assertTrue(
-            "Chat model selector must wrap content rather than stretch across empty toolbar space: modelRight=${chatModelBounds.right}, permLeft=${chatPermBounds.left}",
-            (chatPermBounds.left - chatModelBounds.right) > 20.dp,
-        )
 
-        // Intentional tap on Chat model selector still opens the model sheet
-        composeRule.onNodeWithTag("composer-pill-model").performClick()
+        // Board 098: `+` Add Context opens Model picker cleanly from the 3-part Chat composer
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ctx-menu-model").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
 
@@ -8220,7 +8206,7 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("composer-text-input").assertIsFocused()
-        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
@@ -8525,24 +8511,12 @@ class AndroidInteractiveE2eTest {
             }
             composeRule.waitForIdle()
 
-            // 1. Live mode renders a single composer-takeover approval card with numbered options,
-            //    PC-aligned Skip + Submit actions (no Stop pill), ZERO duplicate amber approval strip,
-            //    and replaces the normal composer.
+            // 1. Live v2 docked approval card renders clean 2-CTA monochrome Deny + Allow above the 3-part composer
             composeRule.onNodeWithTag("card-generic-gate-10").assertIsDisplayed()
-            composeRule.onNodeWithTag("chat-waiting-approval-strip").assertDoesNotExist()
-            composeRule.onNodeWithTag("btn-status-review-approval").assertDoesNotExist()
-            composeRule.onNodeWithTag("composer-pill-model").assertDoesNotExist()
-            composeRule.onNodeWithTag("btn-approval-stop-10").assertDoesNotExist()
             composeRule.onNodeWithTag("btn-generic-gate-deny-10").assertIsDisplayed()
-            composeRule.onNodeWithText("Skip").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-approval-option-once-10").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-approval-option-chat-10").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-approval-option-always-10").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-approval-option-deny-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-generic-gate-allow-10").assertIsDisplayed()
 
-            // 2. Selecting option 2 ("Yes, and always allow in this conversation") + Submit approves directly
-            //    WITHOUT mandatory BiometricPrompt.
-            composeRule.onNodeWithTag("btn-approval-option-chat-10").performClick()
+            // 2. Tapping Allow approves directly WITHOUT mandatory BiometricPrompt (PR #344).
             composeRule.onNodeWithTag("btn-generic-gate-allow-10").performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 coordinator.chatState.value.lastDispatchedInteraction != null
@@ -8550,8 +8524,8 @@ class AndroidInteractiveE2eTest {
             composeRule.waitForIdle()
             assertFalse("Live in-app approval must NOT trigger mandatory BiometricPrompt", biometricInvoked)
             assertEquals(
-                "PERMISSION_SCOPE_CONVERSATION",
-                coordinator.chatState.value.lastDispatchedInteraction?.permission?.scope,
+                true,
+                coordinator.chatState.value.lastDispatchedInteraction?.permission?.allow,
             )
             assertEquals(
                 CortexStepStatus.DONE,
@@ -8612,25 +8586,16 @@ class AndroidInteractiveE2eTest {
             }
             composeRule.waitForIdle()
 
-            // Expand bar appears for long commands, expands inline (no blocking modal), and exposes wrap + copy pills
+            // Expand bar appears for long commands, expands inline (no blocking modal), and exposes Copy + Deny
             composeRule.onNodeWithTag("btn-approval-expand-12").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-approval-copy-12").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-approval-wrap-12").assertDoesNotExist()
             composeRule.onNodeWithTag("btn-approval-expand-12").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("approval-command-detail-sheet").assertDoesNotExist()
-            composeRule.onNodeWithTag("btn-approval-wrap-12").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-approval-wrap-12").performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("btn-approval-copy-12").performClick()
+            composeRule.onNodeWithTag("btn-approval-copy-12").assertIsDisplayed().performClick()
             composeRule.waitForIdle()
 
-            // Selecting "No" auto-collapses the expanded command box so the reject input fits comfortably
-            composeRule.onNodeWithTag("btn-approval-option-deny-12").performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("btn-approval-wrap-12").assertDoesNotExist()
-            composeRule.onNodeWithTag("field-approval-reject-reason-12").performTextInput("Create a draft PR instead")
-            composeRule.onNodeWithTag("btn-generic-gate-allow-12").performClick()
+            // Tapping Deny rejects the waiting command cleanly
+            composeRule.onNodeWithTag("btn-generic-gate-deny-12").performClick()
 
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 coordinator.chatState.value.lastDispatchedInteraction != null
@@ -8643,11 +8608,6 @@ class AndroidInteractiveE2eTest {
             assertEquals(
                 CortexStepStatus.CANCELLED,
                 coordinator.chatState.value.stepsByCascadeId[cid]?.first { it.stepIndex == 12 }?.status,
-            )
-            assertTrue(
-                "Rejecting with inline guidance should dispatch alternative instruction as follow-up",
-                coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
-                    .any { it.userInput?.contains("Create a draft PR instead") == true },
             )
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }
@@ -9710,7 +9670,7 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("mention-filter-plugins").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("mention-row-google-drive").assertIsDisplayed()
-            composeRule.onNodeWithTag("composer-mention-dismiss").performClick()
+            coordinator.chatStore.setDraftInputText("")
             composeRule.waitForIdle()
 
             // 9. Cloud session parity: Files, Folder, and Drive are hidden in Cloud Add Context
@@ -9789,7 +9749,7 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("chat-more-menu").fetchSemanticsNodes().size)
 
-        // 5. Pending draft conversation keeps Artifacts button in header and hides persisted-session overflow menu
+        // 5. Pending draft conversation hides persisted-session diff chip and overflow menu
         coordinator.chatStore.setPendingDraftConversation(
             draft = dev.antigravity.shared.model.PendingDraftConversation(
                 projectId = "ledger-svc",
@@ -9802,7 +9762,7 @@ class AndroidInteractiveE2eTest {
             draftText = "",
         )
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-chat-artifacts").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-diff-pill").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("btn-chat-more").fetchSemanticsNodes().size)
     }
 
@@ -10001,35 +9961,49 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // Multiple waiting approvals collapse into a single pill with a count badge (2)
+        // Board 033: 2 waiting approvals render oldest-first segmented stack inline with count header & NO blind "Approve all"
         composeRule.onNodeWithTag("home-needs-approval-banner").assertIsDisplayed()
-        composeRule.onNodeWithTag("home-needs-approval-count", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("home-needs-approval-count", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("2", substring = true)
+        composeRule.onNodeWithTag("btn-approve-all-home").assertDoesNotExist()
+        composeRule.onNodeWithTag("home-needs-approval-item-cas-rate-limiter").assertIsDisplayed()
 
-        // Tapping opens the Home pending approvals sheet with Approve All and both items
-        composeRule.onNodeWithTag("home-needs-approval-banner").performClick()
+        // When > 3 items are waiting, the overflow row opens the Home pending approvals sheet (still NO blind "Approve all")
+        composeRule.runOnIdle {
+            val baseSummaries = coordinator.syncState.value.summaries
+            val template = baseSummaries.first { it.cascadeId == "cas-rate-limiter" }
+            coordinator.conversationSyncStore.updateSummaries { existing ->
+                existing + listOf(
+                    template.copy(
+                        cascadeId = "cas-extra-wait-3",
+                        title = "Verify schema migration",
+                        status = CortexStepStatus.WAITING,
+                    ),
+                    template.copy(
+                        cascadeId = "cas-extra-wait-4",
+                        title = "Run integration smoke suite",
+                        status = CortexStepStatus.WAITING,
+                    ),
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-needs-approval-overflow").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("home-pending-approvals-sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-approve-all-home").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-approve-all-home").assertDoesNotExist()
         composeRule.onNodeWithTag("home-approval-item-cas-rate-limiter").assertIsDisplayed()
         composeRule.onNodeWithTag("home-approval-item-cas-flaky-settlement").assertIsDisplayed()
 
-        // Deny a single item in-place without leaving the sheet
-        composeRule.onNodeWithTag("btn-approval-deny-cas-flaky-settlement").performClick()
-        composeRule.waitForIdle()
-        assertEquals(
-            0,
-            composeRule.onAllNodesWithTag("home-approval-item-cas-flaky-settlement").fetchSemanticsNodes().size,
-        )
-        composeRule.onNodeWithTag("home-approval-item-cas-rate-limiter").assertIsDisplayed()
-
-        // Approve All resolves the remaining item and auto-dismisses the sheet
-        composeRule.onNodeWithTag("btn-approve-all-home").performClick()
+        // Tapping an approval item opens its conversation so the user inspects before approving
+        composeRule.onNodeWithTag("home-approval-item-cas-rate-limiter").performClick()
         composeRule.waitForIdle()
         assertEquals(
             0,
             composeRule.onAllNodesWithTag("home-pending-approvals-sheet").fetchSemanticsNodes().size,
         )
+        composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed()
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 
@@ -10508,7 +10482,7 @@ class AndroidInteractiveE2eTest {
             composeRule.waitForIdle()
 
             // 1. Steered follow-up must NOT supersede the active WAITING approval dock.
-            composeRule.onNodeWithText("Allow running this command?", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithText("Run this command?", useUnmergedTree = true).assertIsDisplayed()
             composeRule.onNodeWithText("Waiting for user input.", useUnmergedTree = true).assertIsDisplayed()
 
             // 2. Once superseded by a real server planner response, the unexecuted WAITING command
@@ -10550,7 +10524,7 @@ class AndroidInteractiveE2eTest {
 
             assertEquals(
                 0,
-                composeRule.onAllNodesWithText("Allow running this command?", useUnmergedTree = true).fetchSemanticsNodes().size,
+                composeRule.onAllNodesWithText("Run this command?", useUnmergedTree = true).fetchSemanticsNodes().size,
             )
             assertEquals(
                 "Superseded unexecuted WAITING runCommand must not render as a standalone command card",
