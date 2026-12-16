@@ -353,6 +353,7 @@ public struct ChatComposerView: View {
     public var body: some View {
         let isVoiceActive = voiceManager.isVoiceSessionUIActive
         let expanded = isComposerExpanded
+        let expandedTextInput = expanded && !isVoiceActive
         let isBorderElevated = isInputFocused || isVoiceActive
         let shellCornerRadius: CGFloat = isVoiceActive
             ? PocketIonRadii.floatingTabBar
@@ -475,6 +476,10 @@ public struct ChatComposerView: View {
                             }
                             .padding(.horizontal, PocketIonSpacing.s2)
                         }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            focusComposerInput()
+                        }
                         .animation(AntigravityMotion.composerChipInsert(reduceMotion: reduceMotion), value: attachedChipLabels)
                     }
 
@@ -561,7 +566,7 @@ public struct ChatComposerView: View {
                                 ),
                                 axis: .vertical
                             )
-                            .lineLimit(1...6)
+                            .lineLimit(expandedTextInput ? 2...6 : 1...6)
                             .font(.system(size: 16))
                             .foregroundStyle(AntigravityTheme.inkReading)
                             .focused($isInputFocused)
@@ -580,7 +585,7 @@ public struct ChatComposerView: View {
                                 submitMessage()
                             }
                             .padding(.horizontal, expanded ? PocketIonSpacing.s6 : PocketIonSpacing.s4)
-                            .padding(.vertical, expanded ? PocketIonSpacing.s4 : PocketIonSpacing.s8)
+                            .padding(.vertical, expandedTextInput ? PocketIonSpacing.s6 : (expanded ? PocketIonSpacing.s4 : PocketIonSpacing.s8))
                             .background(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .fill(AntigravityTheme.inkReading.opacity(voiceEditHandoffHighlight ? 0.10 : 0.0))
@@ -598,13 +603,27 @@ public struct ChatComposerView: View {
                                     .transition(.opacity)
                             }
                         }
-                        .frame(maxWidth: .infinity, minHeight: expanded ? 36 : 40, alignment: expanded ? .topLeading : .leading)
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: expandedTextInput ? 48 : (expanded ? 36 : 40),
+                            alignment: expanded ? .topLeading : .leading
+                        )
+                        .background {
+                            if !isVoiceActive {
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        focusComposerInput()
+                                    }
+                                    .accessibilityHidden(true)
+                            }
+                        }
 
                         if !expanded {
                             composerTrailingActionSlot(isExpanded: false)
                         }
                     }
-                    .frame(minHeight: expanded ? 36 : 42)
+                    .frame(minHeight: expandedTextInput ? 48 : (expanded ? 36 : 42))
 
                     // Expanded Bottom Row: Voice Bar (`× | waveform | 0:07 | ■`) OR Expanded 3-Part (`+ ... action`)
                     if isVoiceActive {
@@ -613,7 +632,14 @@ public struct ChatComposerView: View {
                     } else if expanded {
                         HStack(spacing: PocketIonSpacing.s8) {
                             composerPlusButton(isExpanded: true)
-                            Spacer(minLength: PocketIonSpacing.s8)
+                            Color.clear
+                                .frame(maxWidth: .infinity)
+                                .frame(height: PocketIonMetrics.Composer.actionSlotSize)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    focusComposerInput()
+                                }
+                                .accessibilityHidden(true)
                             composerTrailingActionSlot(isExpanded: true)
                         }
                         .accessibilityElement(children: .contain)
@@ -633,6 +659,17 @@ public struct ChatComposerView: View {
                             : EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 5))
                 )
                 .frame(minHeight: PocketIonMetrics.Composer.pillHeight)
+                .background {
+                    if !isVoiceActive {
+                        Color.clear
+                            .contentShape(shellShape)
+                            .allowsHitTesting(!isInputFocused)
+                            .onTapGesture {
+                                focusComposerInput()
+                            }
+                            .accessibilityHidden(true)
+                    }
+                }
                 .antigravityLiquidGlass(in: shellShape, isInteractive: false)
                 .overlay {
                     if isBorderElevated {
@@ -652,7 +689,8 @@ public struct ChatComposerView: View {
                                 triggerVoiceHaptic(.soft)
                                 voiceManager.cancelRecordingAndRestoreDraft()
                             }
-                        }
+                        },
+                    including: isVoiceActive ? .all : .subviews
                 )
                 .animation(
                     isVoiceActive
@@ -1015,6 +1053,13 @@ public struct ChatComposerView: View {
                         )
                 )
             }
+        }
+    }
+
+    private func focusComposerInput() {
+        guard !voiceManager.isVoiceSessionUIActive else { return }
+        if !isInputFocused {
+            isInputFocused = true
         }
     }
 
