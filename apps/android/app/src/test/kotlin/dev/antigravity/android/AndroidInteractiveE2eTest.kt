@@ -111,8 +111,15 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
         composeRule.onNodeWithTag("home-needs-approval-banner").assertIsDisplayed()
         composeRule.onNodeWithTag("home-composer-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-add-context").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-composer-input").assertIsDisplayed()
+        // Collapsed empty composer hides model chip and never shows permission lock icon
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-model-picker").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-permissions-preset").fetchSemanticsNodes().size)
+        // Focusing the composer expands to two rows and reveals the ModelChip
+        composeRule.onNodeWithTag("home-composer-input").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-model-picker").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-permissions-preset").assertIsDisplayed()
 
         // Open Sidebar Drawer (UE01B)
         composeRule.onNodeWithTag("btn-sidebar").performClick()
@@ -992,6 +999,9 @@ class AndroidInteractiveE2eTest {
         }
 
         composeRule.onNodeWithTag("home-needs-approval-banner").assertIsDisplayed()
+        // Focus first so the two-state composer expands before measuring branch-picker stability on "@"
+        composeRule.onNodeWithTag("home-composer-input").performClick()
+        composeRule.waitForIdle()
         val branchBoundsBefore = composeRule.onNodeWithTag("home-branch-picker").fetchSemanticsNode().boundsInRoot
 
         // Typing "@" opens floating mention popup ABOVE home-composer-card (never pushing branch picker up)
@@ -1259,10 +1269,12 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // Single-line model pill shows model name + inline effort label on Home composer (aligned with Antigravity Browser)
+        // Focus Home composer to expand and verify the inline ModelChip (`<model> · <effort>`)
+        composeRule.onNodeWithTag("home-composer-input").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-model-picker").assertIsDisplayed()
         composeRule.onNodeWithText("Gemini 4 Neon", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Extra High", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Extra High", substring = true, useUnmergedTree = true).assertIsDisplayed()
 
         // Adding a photo renders the thumbnail chip on Home even with empty draft text, and tapping it opens full-screen preview
         coordinator.workspaceStore.addComposerChip(photoChip)
@@ -3265,9 +3277,13 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // 1. Local project (`ledger-svc`) exposes Auto mode in Permissions popover, shows `From settings`, and updates draft without mutating global Settings
-        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("request_review"))
-        composeRule.onNodeWithTag("btn-permissions-preset").performClick()
+        // 1. Local project (`ledger-svc`) exposes Auto mode in Permissions sheet via `+` -> Permission (no lock icon in composer)
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-permissions-preset").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("btn-add-context").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("ctx-menu-model").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("ctx-menu-permission").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithText("Permissions", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("This conversation only.", substring = true, useUnmergedTree = true).assertIsDisplayed()
@@ -3281,15 +3297,15 @@ class AndroidInteractiveE2eTest {
         )
         assertEquals(AgentPermissionPreset.REQUEST_REVIEW, coordinator.settingsStore.state.value.localPermissionPreset)
         assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
-        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("auto"))
-        composeRule.onNodeWithContentDescription("Permissions Auto", useUnmergedTree = true).assertIsDisplayed()
 
-        // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote draft override
+        // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) via `+` -> Permission
         composeRule.onNodeWithTag("home-project-picker").performClick()
         composeRule.onNodeWithTag("home-project-option-web-console").performClick()
-        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("turbo"))
-        composeRule.onNodeWithContentDescription("Permissions Turbo", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-permissions-preset").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-add-context").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ctx-menu-permission").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithText("Remote permissions", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("preset-option-auto").fetchSemanticsNodes().size)
@@ -3305,7 +3321,6 @@ class AndroidInteractiveE2eTest {
             AgentPermissionPreset.AUTO,
             coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
         )
-        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("request_review"))
     }
 
     @Test
@@ -4655,14 +4670,15 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
 
-        // 5. Tapping Stop cancels active turn, dismisses Working top strip, and restores disabled Send button
+        // 5. Tapping Stop cancels active turn, dismisses Working top strip, and restores idle Mic action
         composeRule.onNodeWithTag("composer-btn-stop").performClick()
         composeRule.waitForIdle()
         assertFalse(coordinator.isCascadeActivelyStreaming(cascadeId))
         composeRule.onNodeWithTag("chat-top-status-strip").assertDoesNotExist()
         composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
         composeRule.onNodeWithText("Working…", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-stop").assertDoesNotExist()
+        composeRule.onNodeWithTag("composer-btn-voice").assertIsDisplayed()
     }
 
     @Test
@@ -5447,7 +5463,9 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Tap Home composer model pill -> opens Claude-style native full-width Model bottom sheet
+        // 1. Focus Home composer to expand -> tap ModelChip -> opens Claude-style native full-width Model bottom sheet
+        composeRule.onNodeWithTag("home-composer-input").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-model-picker").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
@@ -5500,9 +5518,17 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("home-approval-item-cas-rate-limiter").performClick()
             composeRule.waitForIdle()
         }
+        // `+` sheet removes Model row and keeps Permission; inline ModelChip opens the Model sheet directly
         composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("ctx-menu-model").assertIsDisplayed().performClick()
+        assertEquals(0, composeRule.onAllNodesWithTag("ctx-menu-model").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("ctx-menu-permission").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-add-context-close").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("composer-text-input").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-model").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("model-row-MODEL_CLAUDE_5_5_OPUS_THINKING").performScrollTo().performClick()
@@ -7445,7 +7471,9 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // 1. Home bare `/` floats above branch picker, hides /compact & /new, shows Actions + Skills
+        // 1. Focus first so two-state composer expands, then bare `/` floats above branch picker without shifting it
+        composeRule.onNodeWithTag("home-composer-input").performClick()
+        composeRule.waitForIdle()
         val branchBoundsBefore = composeRule.onNodeWithTag("home-branch-picker").fetchSemanticsNode().boundsInRoot
         composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/")
         composeRule.waitForIdle()
@@ -8314,10 +8342,16 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Home composer: generous input tap zone + tight non-stretched model pill hitbox
+        // 1. Home composer starts collapsed; tapping outer top padding focuses & expands input to reveal ModelChip
+        composeRule.onNodeWithTag("home-composer-shell").performTouchInput {
+            click(Offset(centerX, 2f))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-composer-input").assertIsFocused()
+
         val homeInputBounds = composeRule.onNodeWithTag("home-composer-input").getUnclippedBoundsInRoot()
         val homeModelBounds = composeRule.onNodeWithTag("btn-model-picker").getUnclippedBoundsInRoot()
-        val homePermBounds = composeRule.onNodeWithTag("btn-permissions-preset").getUnclippedBoundsInRoot()
+        val homeShellBounds = composeRule.onNodeWithTag("home-composer-shell").getUnclippedBoundsInRoot()
 
         assertTrue(
             "Home input tap zone should be >= 38dp tall, got ${homeInputBounds.bottom - homeInputBounds.top}",
@@ -8325,28 +8359,21 @@ class AndroidInteractiveE2eTest {
         )
         assertTrue(
             "Home model selector must stay cleanly separated below input zone: modelTop=${homeModelBounds.top}, inputBottom=${homeInputBounds.bottom}",
-            homeModelBounds.top >= homeInputBounds.bottom + 6.dp,
+            homeModelBounds.top >= homeInputBounds.bottom + 4.dp,
         )
         assertTrue(
-            "Home model selector must wrap content rather than stretch across empty toolbar space: modelRight=${homeModelBounds.right}, permLeft=${homePermBounds.left}",
-            (homePermBounds.left - homeModelBounds.right) > 20.dp,
+            "Home model selector must wrap content rather than stretch across empty toolbar space: modelRight=${homeModelBounds.right}, shellRight=${homeShellBounds.right}",
+            (homeShellBounds.right - homeModelBounds.right) > 48.dp,
         )
 
-        // Tapping outer top padding of Home composer shell focuses input without hijacking toolbar buttons
-        composeRule.onNodeWithTag("home-composer-shell").performTouchInput {
-            click(Offset(centerX, 2f))
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("home-composer-input").assertIsFocused()
-
-        // Intentional tap on Home model selector still opens the model sheet
+        // Intentional tap on Home model chip opens the model sheet
         composeRule.onNodeWithTag("btn-model-picker").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-model-done").performClick()
         composeRule.waitForIdle()
 
-        // 2. Navigate to Chat composer: same generous input tap zone + tight non-stretched model pill hitbox
+        // 2. Navigate to Chat composer: same generous input tap zone + inline ModelChip when expanded
         composeRule.onNodeWithTag("home-needs-approval-banner").performClick()
         composeRule.waitForIdle()
         if (composeRule.onAllNodesWithTag("home-pending-approvals-sheet").fetchSemanticsNodes().isNotEmpty()) {
@@ -8361,10 +8388,10 @@ class AndroidInteractiveE2eTest {
             (chatInputBounds.bottom - chatInputBounds.top) >= 38.dp,
         )
 
-        // Board 098: `+` Add Context opens Model picker cleanly from the 3-part Chat composer
-        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
+        // Model chip lives directly in the expanded Chat composer; `+` sheet keeps Permission only
+        composeRule.onNodeWithTag("composer-text-input").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("ctx-menu-model").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("composer-btn-model").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
 
@@ -8414,6 +8441,7 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("composer-text-input").assertIsFocused()
         composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-model").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
