@@ -3176,9 +3176,9 @@ public class AntigravityKmpRpcClient(
                     val remainingForSyncMs = if (activeHandshakeDeadlineMs > 0L) {
                         activeHandshakeDeadlineMs - currentTimeMillis()
                     } else {
-                        9_000L
+                        11_000L
                     }
-                    val rawSyncBudgetMs = (9_000L - resolveElapsedMs).coerceIn(2_500L, 4_500L)
+                    val rawSyncBudgetMs = (11_000L - resolveElapsedMs).coerceIn(4_000L, 6_000L)
                     val skipInitialSyncForBudget = activeHandshakeDeadlineMs > 0L && remainingForSyncMs < 1_500L
                     val initialSyncBudgetMs = if (activeHandshakeDeadlineMs > 0L) {
                         minOf(rawSyncBudgetMs, (remainingForSyncMs - 500L).coerceAtLeast(1_000L))
@@ -3613,6 +3613,26 @@ public class AntigravityKmpRpcClient(
         respectNegativeCache: Boolean = true,
         allowStripUnknownFields: Boolean = true,
         perCallTimeoutMs: Long? = null,
+    ): JsonObject = callUnaryJsonInternal(
+        method = method,
+        body = body,
+        instanceUuidOverride = instanceUuidOverride,
+        allowCrossHostFailover = allowCrossHostFailover,
+        respectNegativeCache = respectNegativeCache,
+        allowStripUnknownFields = allowStripUnknownFields,
+        perCallTimeoutMs = perCallTimeoutMs,
+        allowTimeoutPoolResetRetry = true,
+    )
+
+    private suspend fun callUnaryJsonInternal(
+        method: String,
+        body: JsonObject = JsonObject(emptyMap()),
+        instanceUuidOverride: String? = null,
+        allowCrossHostFailover: Boolean = false,
+        respectNegativeCache: Boolean = true,
+        allowStripUnknownFields: Boolean = true,
+        perCallTimeoutMs: Long? = null,
+        allowTimeoutPoolResetRetry: Boolean = true,
     ): JsonObject {
         // Inverse-allowlist negative cache: fast-fail any non-core RPC previously rejected as
         // unimplemented by this host (including future optional RPCs not yet assigned a HostCapability).
@@ -3631,6 +3651,7 @@ public class AntigravityKmpRpcClient(
                 allowCrossHostFailover = allowCrossHostFailover,
                 allowStripUnknownFields = allowStripUnknownFields,
                 perCallTimeoutMs = perCallTimeoutMs,
+                allowTimeoutPoolResetRetry = allowTimeoutPoolResetRetry,
             )
         }
 
@@ -3704,6 +3725,7 @@ public class AntigravityKmpRpcClient(
         allowCrossHostFailover: Boolean = false,
         allowStripUnknownFields: Boolean = true,
         perCallTimeoutMs: Long? = null,
+        allowTimeoutPoolResetRetry: Boolean = true,
     ): JsonObject {
         if (method in localDesktopOnlyMethods) {
             mutateCapabilityProfile(instanceUuidOverride) { it.recordMethodUnsupported(method) }
@@ -3748,6 +3770,7 @@ public class AntigravityKmpRpcClient(
                     instanceUuidOverride = instanceUuidOverride,
                     allowCrossHostFailover = effectiveFailover,
                     perCallTimeoutMs = perCallTimeoutMs,
+                    allowTimeoutPoolResetRetry = allowTimeoutPoolResetRetry,
                 )
             } catch (err: Throwable) {
                 if (err is AntigravityRpcError.HttpError &&
@@ -3894,6 +3917,7 @@ public class AntigravityKmpRpcClient(
         allowCrossHostFailover: Boolean = false,
         perCallTimeoutMs: Long? = null,
         ignoreCachedOfflineStatus: Boolean = false,
+        allowTimeoutPoolResetRetry: Boolean = true,
     ): Pair<DecodedProxyCommandResponse, String> {
         if (method in NON_CRITICAL_METADATA_RPC_METHODS && isMetadataSheddingActive()) {
             shedMetadataRpcCount += 1
@@ -3998,6 +4022,7 @@ public class AntigravityKmpRpcClient(
                     allowCrossHostFailover = allowCrossHostFailover,
                     perCallTimeoutMs = perCallTimeoutMs,
                     ignoreCachedOfflineStatus = ignoreCachedOfflineStatus,
+                    allowTimeoutPoolResetRetry = allowTimeoutPoolResetRetry,
                 )
                 stateMutex.withLock {
                     if (inFlightCoalescedProxyCalls[coalescingKey] === deferred) {
@@ -4034,6 +4059,7 @@ public class AntigravityKmpRpcClient(
             allowCrossHostFailover = allowCrossHostFailover,
             perCallTimeoutMs = perCallTimeoutMs,
             ignoreCachedOfflineStatus = ignoreCachedOfflineStatus,
+            allowTimeoutPoolResetRetry = allowTimeoutPoolResetRetry,
         )
     }
 
@@ -4046,6 +4072,7 @@ public class AntigravityKmpRpcClient(
         allowCrossHostFailover: Boolean,
         perCallTimeoutMs: Long?,
         ignoreCachedOfflineStatus: Boolean,
+        allowTimeoutPoolResetRetry: Boolean = true,
     ): Pair<DecodedProxyCommandResponse, String> {
         val preWarmLeaderGate = acquirePostResetPreWarmLeader()
         val url = "$relayOrigin${SapisidHashGenerator.API_SERVICE_PREFIX}/ProxyCommand?\$unique=$method"
@@ -4065,6 +4092,7 @@ public class AntigravityKmpRpcClient(
                 allowCrossHostFailover = allowCrossHostFailover,
                 perCallTimeoutMs = perCallTimeoutMs,
                 ignoreCachedOfflineStatus = ignoreCachedOfflineStatus,
+                allowTimeoutPoolResetRetry = allowTimeoutPoolResetRetry,
             )
         } finally {
             releasePostResetPreWarmLeader(preWarmLeaderGate)
@@ -4083,6 +4111,7 @@ public class AntigravityKmpRpcClient(
         allowCrossHostFailover: Boolean,
         perCallTimeoutMs: Long?,
         ignoreCachedOfflineStatus: Boolean,
+        allowTimeoutPoolResetRetry: Boolean = true,
     ): Pair<DecodedProxyCommandResponse, String> {
 
         suspend fun sendOnce(targetUuid: String, authUserOverride: String? = null): Pair<DecodedProxyCommandResponse, String> {
@@ -4134,10 +4163,10 @@ public class AntigravityKmpRpcClient(
                 val firstAttempt = postWithKeyRaw(activeApiKey)
                 if (firstAttempt != null) {
                     firstAttempt
-                } else if (method in TIMEOUT_RETRYABLE_PROXY_METHODS) {
+                } else if (allowTimeoutPoolResetRetry && method in TIMEOUT_RETRYABLE_PROXY_METHODS) {
                     resetTransportConnectionPool(
                         reason = "proxy_timeout_retry_$method",
-                        force = true,
+                        force = false,
                         includeStreaming = false,
                     )
                     if (transportRetryDelayMs > 0L) delay(transportRetryDelayMs)
@@ -4398,7 +4427,8 @@ public class AntigravityKmpRpcClient(
                     "ProxyCommand fail method=$method target=${initialTargetUuid.take(8)} err=$errTag t=${currentTimeMillis() - callStartMs}ms"
                 )
             }
-            if (isTransportTimeout &&
+            if (allowTimeoutPoolResetRetry &&
+                isTransportTimeout &&
                 !isNonCriticalMetadataRpc &&
                 !isBestEffortSearchRpc &&
                 !isTightBudgetTimeout &&
@@ -4614,11 +4644,24 @@ public class AntigravityKmpRpcClient(
         instanceUuidOverride: String? = null,
         originHostName: String? = null,
         perCallTimeoutMs: Long? = null,
+    ): List<WorkspaceInfo> = getWorkspaceInfosInternal(
+        instanceUuidOverride = instanceUuidOverride,
+        originHostName = originHostName,
+        perCallTimeoutMs = perCallTimeoutMs,
+        allowTimeoutPoolResetRetry = true,
+    )
+
+    private suspend fun getWorkspaceInfosInternal(
+        instanceUuidOverride: String? = null,
+        originHostName: String? = null,
+        perCallTimeoutMs: Long? = null,
+        allowTimeoutPoolResetRetry: Boolean = true,
     ): List<WorkspaceInfo> {
-        val res = callUnaryJson(
+        val res = callUnaryJsonInternal(
             "GetWorkspaceInfos",
             instanceUuidOverride = instanceUuidOverride,
             perCallTimeoutMs = perCallTimeoutMs,
+            allowTimeoutPoolResetRetry = allowTimeoutPoolResetRetry,
         )
         val arr = (res["workspaces"] as? JsonArray) ?: (res["workspaceInfos"] as? JsonArray) ?: return emptyList()
         val effectiveUuid = instanceUuidOverride ?: currentResolvedInstanceUuid()
@@ -4635,11 +4678,24 @@ public class AntigravityKmpRpcClient(
         instanceUuidOverride: String? = null,
         originHostName: String? = null,
         perCallTimeoutMs: Long? = null,
+    ): List<CascadeSummary> = getAllCascadeTrajectoriesInternal(
+        instanceUuidOverride = instanceUuidOverride,
+        originHostName = originHostName,
+        perCallTimeoutMs = perCallTimeoutMs,
+        allowTimeoutPoolResetRetry = true,
+    )
+
+    private suspend fun getAllCascadeTrajectoriesInternal(
+        instanceUuidOverride: String? = null,
+        originHostName: String? = null,
+        perCallTimeoutMs: Long? = null,
+        allowTimeoutPoolResetRetry: Boolean = true,
     ): List<CascadeSummary> {
-        val res = callUnaryJson(
+        val res = callUnaryJsonInternal(
             "GetAllCascadeTrajectories",
             instanceUuidOverride = instanceUuidOverride,
             perCallTimeoutMs = perCallTimeoutMs,
+            allowTimeoutPoolResetRetry = allowTimeoutPoolResetRetry,
         )
         val nowMs = currentTimeMillis()
         val effectiveUuid = instanceUuidOverride ?: currentResolvedInstanceUuid()
@@ -4972,8 +5028,8 @@ public class AntigravityKmpRpcClient(
                 // GetAllCascadeTrajectories) to complete their 1-shot unary pool-reset + retry
                 // on stale half-open VPN sockets, and bound each deferred independently so a slow
                 // trajectories call never discards an already-succeeded workspace probe.
-                val wsOuterCeilingMs = instCallTimeoutMs + if (isInitialHandshake && !isPrimaryTarget) 500L else 7_000L
-                val trajOuterCeilingMs = instTrajectoriesTimeoutMs + if (isInitialHandshake && !isPrimaryTarget) 500L else 7_000L
+                val wsOuterCeilingMs = instCallTimeoutMs + if (isInitialHandshake) 500L else 7_000L
+                val trajOuterCeilingMs = instTrajectoriesTimeoutMs + if (isInitialHandshake) 500L else 7_000L
                 async {
                     coroutineScope {
                         val wsDeferred = async {
@@ -4981,10 +5037,11 @@ public class AntigravityKmpRpcClient(
                                 try {
                                     Triple(
                                         true,
-                                        getWorkspaceInfos(
+                                        getWorkspaceInfosInternal(
                                             instanceUuidOverride = inst.uuid,
                                             originHostName = inst.name,
                                             perCallTimeoutMs = instCallTimeoutMs,
+                                            allowTimeoutPoolResetRetry = !isInitialHandshake,
                                         ),
                                         null as Throwable?,
                                     )
@@ -5013,10 +5070,11 @@ public class AntigravityKmpRpcClient(
                             withSafeTimeoutOrNull(trajOuterCeilingMs) {
                                 try {
                                     Result.success(
-                                        getAllCascadeTrajectories(
+                                        getAllCascadeTrajectoriesInternal(
                                             instanceUuidOverride = inst.uuid,
                                             originHostName = inst.name,
                                             perCallTimeoutMs = instTrajectoriesTimeoutMs,
+                                            allowTimeoutPoolResetRetry = !isInitialHandshake,
                                         )
                                     )
                                 } catch (e: CancellationException) {
