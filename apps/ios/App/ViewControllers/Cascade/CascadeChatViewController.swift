@@ -908,6 +908,12 @@ public struct CascadeChatViewController: View {
             .equatable()
             .padding(.top, isFirstRow ? 0 : 9)
         case .evidenceStepRow(_, let step, let position, let isTerminalExpanded):
+            let hostLabel: String? = {
+                let origin = store.activeSummary?.originHostName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let origin, !origin.isEmpty { return origin }
+                let active = store.activeHost.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+                return active.isEmpty ? nil : active
+            }()
             CascadeEvidenceStepRowView(
                 step: step,
                 position: position,
@@ -930,12 +936,31 @@ public struct CascadeChatViewController: View {
                 onOpenViewFile: { vf, stepIdx in
                     store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: stepIdx)
                 },
-                onToggleTerminalOutput: { stepId in
-                    store.toggleTerminalOutputExpanded(stepId: stepId)
+                onToggleTerminalOutput: { _ in
+                    store.toggleTerminalOutputExpanded(for: step)
+                },
+                onOpenFullScreenCommand: { cmd, isRunning in
+                    store.presentedSheet = .commandOutput(
+                        commandLine: cmd.commandLine,
+                        output: cmd.outputPreview ?? "",
+                        exitCode: cmd.exitCode,
+                        durationMs: cmd.durationMs,
+                        hostLabel: hostLabel,
+                        isRunning: isRunning
+                    )
                 }
             )
             .equatable()
-            .padding(.top, (position == .first || position == .only) ? 8 : 0)
+        case .evidenceShowMoreRow(let groupId, let remainingCount):
+            CascadeEvidenceShowMoreRowView(
+                groupId: groupId,
+                remainingCount: remainingCount,
+                lang: lang,
+                onShowMore: {
+                    store.revealAllEvidenceSteps(groupId: groupId)
+                }
+            )
+            .equatable()
         case .subagentBlockedHeader(let count):
             HStack(spacing: 6) {
                 Circle()
@@ -1095,7 +1120,14 @@ public struct CascadeChatViewController: View {
                         groupId: groupId,
                         step: step,
                         position: position,
-                        isTerminalExpanded: store.expandedTerminalStepIds.contains(step.id)
+                        isTerminalExpanded: store.isTerminalOutputExpanded(for: step)
+                    )
+                )
+            case .evidenceShowMoreRow(let groupId, let remainingCount):
+                entries.append(
+                    .evidenceShowMoreRow(
+                        groupId: groupId,
+                        remainingCount: remainingCount
                     )
                 )
             }
@@ -1139,8 +1171,10 @@ public struct CascadeChatViewController: View {
         hasher.combine(store.isForkingConversation)
         hasher.combine(assistantFooterEligibleCount)
         hasher.combine(store.expandedEvidenceGroupIds.count)
+        hasher.combine(store.revealedFullEvidenceGroupIds.count)
         hasher.combine(store.expandedStepPlanGroupIds.count)
         hasher.combine(store.expandedTerminalStepIds.count)
+        hasher.combine(store.collapsedFailedTerminalStepIds.count)
         hasher.combine(store.stepFeedbackByStepId.count)
         hasher.combine(inlineSubagentWaitingsCount)
         return hasher.finalize()
@@ -2027,7 +2061,9 @@ public struct CascadeChatViewController: View {
         let renderedRows = CascadeTimelineRow.flatten(
             items: renderedItems,
             expandedEvidenceGroupIds: store.expandedEvidenceGroupIds,
-            trailingDisplayItemId: trailingDisplayItemId
+            trailingDisplayItemId: trailingDisplayItemId,
+            revealedFullEvidenceGroupIds: store.revealedFullEvidenceGroupIds,
+            initialExpandedStepLimit: CascadeTimelineRow.defaultInitialExpandedStepLimit
         )
         let firstRenderedRowId = renderedRows.first?.id
         let stepIndices = resolveLatestStepIndices(in: store.activeSteps)
@@ -2178,7 +2214,14 @@ public struct CascadeChatViewController: View {
                                                     groupId: groupId,
                                                     step: step,
                                                     position: position,
-                                                    isTerminalExpanded: store.expandedTerminalStepIds.contains(step.id)
+                                                    isTerminalExpanded: store.isTerminalOutputExpanded(for: step)
+                                                )
+                                            )
+                                        case .evidenceShowMoreRow(let groupId, let remainingCount):
+                                            entries.append(
+                                                .evidenceShowMoreRow(
+                                                    groupId: groupId,
+                                                    remainingCount: remainingCount
                                                 )
                                             )
                                         }
@@ -2216,8 +2259,10 @@ public struct CascadeChatViewController: View {
                                     hasher.combine(store.isForkingConversation)
                                     hasher.combine(assistantFooterEligibleStepIds.count)
                                     hasher.combine(store.expandedEvidenceGroupIds.count)
+                                    hasher.combine(store.revealedFullEvidenceGroupIds.count)
                                     hasher.combine(store.expandedStepPlanGroupIds.count)
                                     hasher.combine(store.expandedTerminalStepIds.count)
+                                    hasher.combine(store.collapsedFailedTerminalStepIds.count)
                                     hasher.combine(store.stepFeedbackByStepId.count)
                                     hasher.combine(inlineSubagentWaitings.count)
                                     hasher.combine(bottomDockedApproval != nil)
@@ -5343,6 +5388,10 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
         position: EvidenceRowPosition,
         isTerminalExpanded: Bool
     )
+    case evidenceShowMoreRow(
+        groupId: String,
+        remainingCount: Int
+    )
     case subagentBlockedHeader(count: Int)
     case subagentWaiting(CascadeStep)
     case waitingApprovalDivider
@@ -5359,6 +5408,8 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
             return groupId
         case .evidenceStepRow(let groupId, let step, _, _):
             return "\(groupId)-step-\(step.id)"
+        case .evidenceShowMoreRow(let groupId, _):
+            return "\(groupId)-show-more"
         case .subagentBlockedHeader:
             return "chat-subagent-blocked-header"
         case .subagentWaiting(let step):
@@ -5392,7 +5443,7 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
             return .chrome
         case .evidenceGroupHeader:
             return .evidenceGroupHeader
-        case .evidenceStepRow:
+        case .evidenceStepRow, .evidenceShowMoreRow:
             return .evidenceStepRow
         case .subagentWaiting:
             return .interactiveOrSpecial
