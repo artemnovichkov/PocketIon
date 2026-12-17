@@ -3043,7 +3043,8 @@ public class AntigravityCoreCoordinator(
                 steps = mergedSteps,
                 keepLoadingWhileBackfillingOlder = false,
                 totalLengthHint = totalHint,
-                isSnapshotComplete = CascadeStep.missingStepIntervals(mergedSteps, totalHint).isEmpty(),
+                isSnapshotComplete = false,
+                source = dev.antigravity.shared.model.StepMergeSource.HISTORY_PAGE,
             )
             return chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { mergedSteps }
         }
@@ -6481,6 +6482,7 @@ public class AntigravityCoreCoordinator(
             isOptimisticDraft = false,
             deliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
             preserveDraftInput = true,
+            clientMessageId = "msg-queued-${next.id}",
         )
     }
 
