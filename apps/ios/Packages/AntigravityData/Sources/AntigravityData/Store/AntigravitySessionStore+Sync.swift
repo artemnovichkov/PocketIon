@@ -911,12 +911,8 @@ extension AntigravitySessionStore {
                         if !snap.receivedFrame {
                             if cfg.firstFrameSec > 0 && now.timeIntervalSince(snap.openedAt) >= cfg.firstFrameSec {
                                 silenceState.markFirstFrameTimedOut()
-                                await client.resetTransportConnectionPool(
-                                    reason: "summary_stream_first_frame_timeout",
-                                    force: false,
-                                    includeStreaming: true,
-                                    includeUnary: false
-                                )
+                                // P0-C: First-frame timeout cancels & rebuilds the local stream subscription
+                                // without tearing down shared connection pools.
                                 readerTask.cancel()
                                 break
                             }
@@ -949,7 +945,8 @@ extension AntigravitySessionStore {
                                 await client.resetTransportConnectionPool(
                                     reason: "summary_stream_idle_probe_failed",
                                     force: false,
-                                    includeStreaming: true
+                                    includeStreaming: true,
+                                    includeUnary: false
                                 )
                                 readerTask.cancel()
                                 break
@@ -1086,12 +1083,17 @@ extension AntigravitySessionStore {
                                 reason: "summary_stream_error",
                                 force: false,
                                 includeStreaming: true,
-                                includeUnary: false
+                                includeUnary: false,
+                                triggeringError: error
                             )
                         }
                         // Always settle briefly (including on INSTANCE_NOT_REGISTERED / tunnel drops)
                         // so Desktop's ~1.2-1.5s WebChannel drain/reconnect cycle does not flash red Offline.
-                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        do {
+                            try await Task.sleep(nanoseconds: 2_000_000_000)
+                        } catch {
+                            return
+                        }
                     }
                     await MainActor.run {
                         guard let self,
@@ -1104,9 +1106,11 @@ extension AntigravitySessionStore {
                         if !isAuthError && (self.lastBackendActivityAt > droppedAt || self.hasReceivedLocalStreamEvent) {
                             return
                         }
-                        Task { [weak self] in
-                            await self?.performLightweightHeartbeatTick(allowFullReconciliation: false)
-                        }
+                        self.scheduleBoundedTargetRecheck(
+                            delaySeconds: 0.0,
+                            generation: boundHostGen,
+                            reason: "swift summary stream error verify"
+                        )
                     }
                 }
             }
@@ -2008,10 +2012,16 @@ extension AntigravitySessionStore {
         }
     }
 
+    internal enum HeartbeatTickIntent {
+        case targetVerifyOnly
+        case workspaceReconcile
+    }
+
     internal func performLightweightHeartbeatTick(
         allowFullReconciliation: Bool,
         cloudOnlyReconciliation: Bool = false,
-        smartDecision: SmartHeartbeatDecisionSnapshot? = nil
+        smartDecision: SmartHeartbeatDecisionSnapshot? = nil,
+        intent: HeartbeatTickIntent = .workspaceReconcile
     ) async {
         guard !isNetworkingSuspended, isDeviceNetworkReachable, (kmpEngine != nil || rpcClient != nil) else { return }
         let generation = hostSwitchGeneration
@@ -2109,7 +2119,11 @@ extension AntigravitySessionStore {
                 return
             }
 
-            consecutiveSyncFailures = 0
+            // P0-B: Only clear sync failures when end-to-end verification succeeded (or non-Relay),
+            // NEVER on a weak ListInstances probe or `.targetVerifyOnly` check that hasn't verified sync!
+            if verifyTargetE2e || !isRelay {
+                resetSyncFailureCount(for: activeHost.instanceId)
+            }
             reconnectAttemptCount = 0
             nextReconnectAt = nil
             lastBackendActivityAt = Date()
@@ -2120,8 +2134,15 @@ extension AntigravitySessionStore {
                 connectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
             }
 
+            // P0-B: Verification-only checks submit reachability evidence and exit cleanly —
+            // they NEVER recursively trigger `refreshWorkspacesAndSummaries`.
+            if intent == .targetVerifyOnly {
+                return
+            }
+
             if effectiveProbe.relayTopologyChanged {
-                cancelAllSummaryStreams()
+                // P0-C: Do not kill a healthy active live chat stream on unrelated peer topology changes.
+                cancelAllSummaryStreams(includeLiveChat: false)
                 lastStreamReopenAttemptAt = .distantPast
                 ensureActiveSummaryStreamRunning()
                 await refreshWorkspacesAndSummaries(
@@ -2150,7 +2171,7 @@ extension AntigravitySessionStore {
                     let missingCloudStream = (cloudSummaryStreamTask == nil)
                     var acceleratedStreamRecovery = false
                     if isSwiftSummaryStreamInShortPollingFallback, let rpc = rpcClient {
-                        acceleratedStreamRecovery = await rpc.hasFastHealthyLinkForStreamRecovery()
+                        acceleratedStreamRecovery = await rpc.tryConsumeFastRecoveryEvidence(targetUuid: activeHost.instanceId)
                     }
                     if acceleratedStreamRecovery {
                         summaryStreamFastRecoveryCount += 1
@@ -2168,7 +2189,7 @@ extension AntigravitySessionStore {
                         ensureSummaryEnvelopeStreamRunning()
                     }
                 }
-                if allowFullReconciliation || isUsingShortPollingFallback {
+                if allowFullReconciliation {
                     await refreshWorkspacesAndSummaries(
                         forceFullSync: false,
                         includeAutomations: false,

@@ -518,6 +518,7 @@ fun AntigravityAppRoot(
         }
     }
     var lastHandledStepRetryNonce by remember { mutableStateOf(0) }
+    var lastInitialSyncedRouteId by remember { mutableStateOf<String?>(null) }
     var wasActiveChatHostOnline by remember(activeChatRouteId) { mutableStateOf(isActiveChatHostOnline) }
     LaunchedEffect(
         activeChatRouteId,
@@ -545,6 +546,7 @@ fun AntigravityAppRoot(
         }
         val summary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == cid }
         val resolvedIsCloud = isCloudConversation(cid, summary)
+        lastInitialSyncedRouteId = cid
         runCatching {
             if (isManualRetry) {
                 if (!resolvedIsCloud &&
@@ -586,6 +588,8 @@ fun AntigravityAppRoot(
             }
         }
     }
+    // P0-B: Uncoordinated 10s UI offline polling loop removed; KMP's unified SmartHeartbeat /
+    // offline backoff loop is the single owner for host recovery probes.
     LaunchedEffect(
         activeChatRouteId,
         activeChatSummary?.stepCount,
@@ -614,6 +618,10 @@ fun AntigravityAppRoot(
             !CascadeStep.hasTerminalTurnOutcome(loadedSteps) &&
             loadedSteps.any { it.type == CortexStepType.USER_INPUT }
         val needsInitialLoad = loadedCount == 0
+        // Deduplicate initial route-open sync: the primary LaunchedEffect above owns initial load.
+        if (needsInitialLoad && lastInitialSyncedRouteId == cid) {
+            return@LaunchedEffect
+        }
         if (!needsInitialLoad && coordinator.chatState.value.isLoadingSteps) {
             return@LaunchedEffect
         }

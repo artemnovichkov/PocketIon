@@ -92,10 +92,14 @@ import dev.antigravity.shared.protocol.CacheLookupTier
 import dev.antigravity.shared.protocol.ConnectionPowerPolicy
 import dev.antigravity.shared.protocol.HeartbeatDecisionKind
 import dev.antigravity.shared.protocol.HeartbeatNetworkProfile
+import dev.antigravity.shared.protocol.NetworkOperationContext
 import dev.antigravity.shared.protocol.NetworkQualityBudget
 import dev.antigravity.shared.protocol.NetworkQualityTier
+import dev.antigravity.shared.protocol.OperationBudgetPolicy
 import dev.antigravity.shared.protocol.ScopedRefreshTrace
 import dev.antigravity.shared.protocol.SmartHeartbeatDecision
+import dev.antigravity.shared.protocol.WorkspaceProbeSource
+import dev.antigravity.shared.protocol.withNetworkOperationContext
 import dev.antigravity.shared.protocol.DirectOnePlatformCodec
 import dev.antigravity.shared.protocol.FederatedWorkspaceSyncResult
 import dev.antigravity.shared.protocol.GitHubPullRequestStatusClient
@@ -247,6 +251,10 @@ public class AntigravityCoreCoordinator(
     private var streamErrorProbeJob: Job? = null
     private var outboxAutoReplayJob: Job? = null
     internal var outboxBackoffDelaysMs: List<Long> = OutboxRetryPolicy.BACKOFF_DELAYS_MS
+        set(value) {
+            field = value
+            chatStore.outboxBackoffDelaysMs = value
+        }
     private var cloudTriggerOAuthPollJob: Job? = null
     private var repoBranchPeriodicRefreshJob: Job? = null
     private var activePeriodicBranchRepoKey: String? = null
@@ -590,6 +598,7 @@ public class AntigravityCoreCoordinator(
         projectionStorage.setProtectedCascadeIdsProvider {
             store.protectedHighValueCascadeIds()
         }
+        connectionStore.taskScheduler = taskScheduler
     }
 
     /**
@@ -7344,7 +7353,17 @@ public class AntigravityCoreCoordinator(
                     if (pendingBefore.isEmpty()) break
 
                     val earliestAttempt = pendingBefore.minOf { it.retryCount }
-                    val delayMs = backoffDelays.getOrElse(earliestAttempt) { backoffDelays.last() }
+                    val nowMs = currentTimeMillis()
+                    val earliestScheduledAt = pendingBefore.minOfOrNull { it.nextRetryAtEpochMs } ?: 0L
+                    val floorMs = minOf(backoffDelays.firstOrNull() ?: 250L, 250L).coerceAtLeast(1L)
+                    val delayMs = if (earliestScheduledAt > nowMs) {
+                        (earliestScheduledAt - nowMs).coerceAtLeast(floorMs)
+                    } else {
+                        OutboxRetryPolicy.jitteredBackoffDelayMs(
+                            attemptIndex = earliestAttempt,
+                            delays = backoffDelays,
+                        )
+                    }
                     delay(delayMs)
 
                     val pendingNow = projectionStorage.loadPendingOutbox()
@@ -7384,6 +7403,7 @@ public class AntigravityCoreCoordinator(
                         mode = cfg.selectedMode,
                         promotePersistentFailureToRetry = false,
                         incrementRetryOnSkippedUnreachable = true,
+                        respectRetrySchedule = true,
                     )
                     if (projectionStorage.loadPendingOutbox().isEmpty()) {
                         break
@@ -8543,6 +8563,7 @@ public class AntigravityCoreCoordinator(
             effort = effort,
             mode = mode,
             promotePersistentFailureToRetry = false,
+            respectRetrySchedule = false,
         )
     }
 
@@ -9563,11 +9584,15 @@ public class AntigravityCoreCoordinator(
                 delay(intervalMs)
                 if (!isActive) break
                 val conn = connectionStore.state.value
+                val activeClient = connectionStore.activeClient()
                 if (!isAppInForegroundState.value ||
+                    conn.isNetworkingSuspended ||
                     !conn.isDeviceNetworkReachable ||
+                    !conn.isConnected ||
                     conn.isConnecting ||
                     activeInteractiveRequestCount.value > 0 ||
-                    connectionStore.activeClient() == null
+                    activeClient == null ||
+                    activeClient.isWeakNetworkLink(instanceUuidOverride)
                 ) {
                     continue
                 }
@@ -9580,7 +9605,7 @@ public class AntigravityCoreCoordinator(
                     refreshRepoBranches(
                         repoUri = trimmedUri,
                         instanceUuidOverride = instanceUuidOverride,
-                        forceRefresh = true,
+                        forceRefresh = false,
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -12510,6 +12535,7 @@ public class AntigravityCoreCoordinator(
         }
 
         connectivityHeartbeatJob = scope.launch {
+            var incompleteSyncBackoffAttempt = 0
             try {
                 while (isActive) {
                     val conn = connectionStore.state.value
@@ -12529,6 +12555,9 @@ public class AntigravityCoreCoordinator(
                         val isRelay = activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY
                         val reachableLocalCount = conn.availableRelayInstances.count { it.status.isReachable }
                         val hasIncompleteSync = conversationSyncStore.state.value.hasIncompleteSummarySync
+                        if (!hasIncompleteSync) {
+                            incompleteSyncBackoffAttempt = 0
+                        }
                         val needsFastLocalSync = needsActiveLocalFullSyncPolling(
                             isRelay = isRelay,
                             streamHealthy = streamHealthy,
@@ -12539,6 +12568,9 @@ public class AntigravityCoreCoordinator(
                             !conn.requiresCloudSignIn &&
                             hasActiveCloudLiveTasks()
                         val needsFastActivePoll = needsFastLocalSync || needsFastCloudSync || hasIncompleteSync
+                        val preSleepDecision = evaluateSmartHeartbeatDecision(
+                            isReadingActiveChat = chatStore.state.value.activeCascadeId.isNotBlank(),
+                        )
                         val baseHeartbeatSec = if (isRelay) {
                             ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(
                                 isLowPowerMode = isLowPower,
@@ -12557,20 +12589,29 @@ public class AntigravityCoreCoordinator(
                             channel = activeHost.channel,
                             isLowPowerMode = isLowPower,
                         )
-                        val preSleepDecision = evaluateSmartHeartbeatDecision(
-                            isReadingActiveChat = chatStore.state.value.activeCascadeId.isNotBlank(),
-                        )
-                        val heartbeatSec = if (needsFastActivePoll) {
-                            minOf(baseHeartbeatSec, activeSyncSec)
-                        } else if (preSleepDecision.kind == HeartbeatDecisionKind.SKIP_PASSIVE_FRESH &&
-                            preSleepDecision.nextDelayMs in 1_000L..180_000L
-                        ) {
-                            preSleepDecision.nextDelayMs / 1000.0
+                        val incompleteBackoffSec = if (hasIncompleteSync) {
+                            val step = incompleteSyncBackoffAttempt.coerceIn(0, 4)
+                            (10.0 * (1 shl step)).coerceAtMost(60.0)
+                        } else {
+                            activeSyncSec
+                        }
+                        val smartNextDelaySec = if (preSleepDecision.nextDelayMs in 1_000L..600_000L) {
+                            preSleepDecision.nextDelayMs / 1_000.0
                         } else {
                             baseHeartbeatSec
                         }
-                        val referenceActivityMs = if (needsFastLocalSync || hasIncompleteSync) {
+                        val heartbeatSec = when {
+                            needsFastLocalSync || needsFastCloudSync -> minOf(baseHeartbeatSec, activeSyncSec)
+                            hasIncompleteSync -> minOf(baseHeartbeatSec, incompleteBackoffSec)
+                            preSleepDecision.kind == HeartbeatDecisionKind.SKIP_PASSIVE_FRESH &&
+                                preSleepDecision.nextDelayMs in 1_000L..180_000L ->
+                                preSleepDecision.nextDelayMs / 1_000.0
+                            else -> maxOf(baseHeartbeatSec.coerceAtMost(smartNextDelaySec), smartNextDelaySec.coerceAtMost(120.0))
+                        }
+                        val referenceActivityMs = if (needsFastLocalSync) {
                             lastFullSyncAtMs
+                        } else if (hasIncompleteSync) {
+                            maxOf(lastFullSyncAtMs, lastBackendActivityAtMs)
                         } else if (needsFastCloudSync) {
                             maxOf(lastFullSyncAtMs, lastCloudActiveSyncAtMs)
                         } else if (isRelay) {
@@ -12583,10 +12624,11 @@ public class AntigravityCoreCoordinator(
                         } else {
                             heartbeatSec
                         }
+                        val minSleepFloorSec = if (hasIncompleteSync) incompleteBackoffSec.coerceAtMost(10.0) else 2.0
                         val sleepSec = if (!needsFastActivePoll && preSleepDecision.kind == HeartbeatDecisionKind.SKIP_PASSIVE_FRESH) {
-                            (preSleepDecision.nextDelayMs / 1000.0).coerceAtLeast(2.0)
+                            (preSleepDecision.nextDelayMs / 1_000.0).coerceAtLeast(minSleepFloorSec)
                         } else {
-                            (heartbeatSec - elapsedSec).coerceAtLeast(2.0)
+                            (heartbeatSec - elapsedSec).coerceAtLeast(minSleepFloorSec)
                         }
                         isSleepingInOnlineHeartbeat = true
                         try {
@@ -12646,7 +12688,11 @@ public class AntigravityCoreCoordinator(
                             !needsFullSync &&
                             !needsCloudOnlyActiveSync
                         ) {
-                            lastBackendActivityAtMs = currentTimeMillis()
+                            val nowSkipMs = currentTimeMillis()
+                            lastBackendActivityAtMs = nowSkipMs
+                            if (isRelay) {
+                                lastRelayTopologyProbeAtMs = nowSkipMs
+                            }
                             continue
                         }
                         if (decision.shouldVerifySessionSync) {
@@ -12679,11 +12725,22 @@ public class AntigravityCoreCoordinator(
                         val verifyTargetE2e = decision.shouldProbeTargetLiveness &&
                             decision.kind == HeartbeatDecisionKind.PROBE_TARGET_E2E
                         try {
-                            var probe = probeHostReachabilityInternal(
-                                allowCrossHostFallback = allowCrossHost,
-                                verifyEndToEnd = verifyTargetE2e,
-                                deferOfflineTransition = isRelay,
+                            val probeCtx = NetworkOperationContext(
+                                logicalOpId = (connectionStore.activeClient()?.operationTrace ?: dev.antigravity.shared.protocol.OperationDiagnosticTrace.shared).nextOperationId(),
+                                intent = SchedulerTaskIntent.ESSENTIAL_SUMMARY_SYNC,
+                                originalTargetHostId = activeHost.instanceId,
+                                actualTargetHostId = activeHost.instanceId,
+                                monotonicDeadlineMs = currentTimeMillis() + OperationBudgetPolicy.LIGHTWEIGHT_PROBE_DEADLINE_MS,
+                                maxAttempts = OperationBudgetPolicy.LIGHTWEIGHT_PROBE_MAX_ATTEMPTS,
+                                probeSource = WorkspaceProbeSource.HEARTBEAT,
                             )
+                            var probe = withNetworkOperationContext(probeCtx) {
+                                probeHostReachabilityInternal(
+                                    allowCrossHostFallback = allowCrossHost,
+                                    verifyEndToEnd = verifyTargetE2e,
+                                    deferOfflineTransition = isRelay,
+                                )
+                            }
                             if (!probe.isSelectedHostOnline && isRelay) {
                                 if (softOfflineConfirmDelayMs > 0L) {
                                     delay(softOfflineConfirmDelayMs)
@@ -12696,11 +12753,17 @@ public class AntigravityCoreCoordinator(
                                 ) {
                                     break
                                 }
-                                probe = probeHostReachabilityInternal(
-                                    allowCrossHostFallback = allowCrossHost,
-                                    verifyEndToEnd = verifyTargetE2e,
-                                    deferOfflineTransition = false,
+                                val recheckCtx = probeCtx.copy(
+                                    monotonicDeadlineMs = currentTimeMillis() + OperationBudgetPolicy.LIGHTWEIGHT_PROBE_DEADLINE_MS,
+                                    probeSource = WorkspaceProbeSource.OFFLINE_RECHECK,
                                 )
+                                probe = withNetworkOperationContext(recheckCtx) {
+                                    probeHostReachabilityInternal(
+                                        allowCrossHostFallback = allowCrossHost,
+                                        verifyEndToEnd = verifyTargetE2e,
+                                        deferOfflineTransition = false,
+                                    )
+                                }
                                 if (probe.isSelectedHostOnline) {
                                     connectionStore.recordDiagnosticEvent(
                                         code = "soft-offline-absorbed",
@@ -12733,7 +12796,10 @@ public class AntigravityCoreCoordinator(
                                 }
                                 continue
                             }
-                            consecutiveSyncFailures = 0
+                            // Only reset consecutiveSyncFailures on end-to-end verification (not weak ListInstances)
+                            if (verifyTargetE2e || !isRelay) {
+                                consecutiveSyncFailures = 0
+                            }
                             lastBackendActivityAtMs = currentTimeMillis()
 
                             val client = connectionStore.activeClient()
@@ -12744,7 +12810,13 @@ public class AntigravityCoreCoordinator(
                                     startManagedSummaryStream(client, refreshedHost)
                                 }
                                 if (probe.relayTopologyChanged || needsFullSync) {
-                                    refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+                                    val syncResult = refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+                                    if (conversationSyncStore.state.value.hasIncompleteSummarySync) {
+                                        incompleteSyncBackoffAttempt = (incompleteSyncBackoffAttempt + 1).coerceAtMost(4)
+                                    } else if (syncResult != null) {
+                                        incompleteSyncBackoffAttempt = 0
+                                        consecutiveSyncFailures = 0
+                                    }
                                 } else if (needsCloudOnlyActiveSync) {
                                     refreshWorkspacesAndSummaries(
                                         hostScope = AgentsHostFilterScope.AntigravityCloud,
@@ -12797,6 +12869,7 @@ public class AntigravityCoreCoordinator(
                         }
                         val hasActiveCloudTasks = conn.isCloudOnline && !conn.requiresCloudSignIn && hasActiveLiveTasks()
                         val attempt = connectionStore.currentReconnectAttempt()
+                        connectionStore.heartbeatArbiter.incrementOfflineBackoffAttempt(activeHost.instanceId)
                         val baseDelaySec = ConnectionPowerPolicy.offlineBackoffDelaySeconds(
                             attempt = attempt,
                             isLowPowerMode = isLowPower,

@@ -2700,6 +2700,7 @@ extension AntigravitySessionStore {
                 targetVerificationState = .verifying(hostKey: hostKey, selectionGeneration: currentSelectionGen)
             }
 
+            cancelPendingTargetRecheck()
             hostSwitchTask?.cancel()
             hostSwitchTask = Task { [weak self] in
                 _ = await self?.switchActiveHost(
@@ -2734,6 +2735,7 @@ extension AntigravitySessionStore {
                 targetVerificationState = .verifying(hostKey: hostKey, selectionGeneration: currentSelectionGen)
             }
 
+            cancelPendingTargetRecheck()
             hostSwitchTask?.cancel()
             hostSwitchGeneration &+= 1
             let generation = hostSwitchGeneration
@@ -2853,6 +2855,7 @@ extension AntigravitySessionStore {
 
         hostSwitchGeneration &+= 1
         let generation = hostSwitchGeneration
+        cancelPendingTargetRecheck()
         summaryPollingTask?.cancel()
         summaryPollingTask = nil
         stepPollingTask?.cancel()
