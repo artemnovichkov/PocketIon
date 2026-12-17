@@ -3422,9 +3422,7 @@ extension AntigravitySessionStore {
             return
         }
 
-        let initialSummary = summaries.first(where: {
-            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
-        })
+        let initialSummary = routingSummary(for: cascadeId)
         let initialSummaryIsCloud = resolveEffectiveCloudRuntime(for: cascadeId, summary: initialSummary)
         let withinInitialOptimisticSend = (optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
         let isBrandNewEmptySession = isUnsentLocalNewConversation(cascadeId)
@@ -3736,9 +3734,7 @@ extension AntigravitySessionStore {
                    cachedNow.contains(where: { $0.stepIndex > failedNow.stepIndex }) {
                     self.clearResolvedFailedSend(for: cascadeId)
                 }
-                let currentSummary = self.summaries.first(where: {
-                    $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
-                })
+                let currentSummary = self.routingSummary(for: cascadeId)
                 let withinOptimistic = (self.optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
                 if !withinOptimistic,
                    self.lastFailedSendByCascadeId[cascadeId] == nil,
@@ -3843,9 +3839,7 @@ extension AntigravitySessionStore {
                         self.harvestEmbedResources(from: preloadedSteps)
                     }
                     self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: preloadedSteps, persist: false)
-                    let refreshedSummary = self.summaries.first(where: {
-                        $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
-                    })
+                    let refreshedSummary = self.routingSummary(for: cascadeId)
                     let withinOptimistic = (self.optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
                     let preloadIsFreshIdle = !withinOptimistic
                         && self.isIdleCachedTrajectoryFresh(
@@ -3921,9 +3915,7 @@ extension AntigravitySessionStore {
                     break
                 }
                 attempts += 1
-                let summaryMeta = self.summaries.first(where: {
-                    $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
-                })
+                let summaryMeta = self.routingSummary(for: cascadeId)
                 let summaryIsCloud = self.resolveEffectiveCloudRuntime(for: cascadeId, summary: summaryMeta)
                 if let summaryMeta,
                    !summaryIsCloud,
@@ -4675,9 +4667,7 @@ extension AntigravitySessionStore {
     // MARK: - Unified Earlier-History Paging, Range Cache & Remote Relay
 
     public func currentPagingScopeKey(for cascadeId: String) -> ChatPagingScopeKey {
-        let summary = summaries.first(where: {
-            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
-        })
+        let summary = routingSummary(for: cascadeId)
         let hostId = resolveLiveRelayTargetUuid(
             rawUuid: summary?.originInstanceUuid,
             hintHostName: summary?.originHostName
@@ -4697,9 +4687,7 @@ extension AntigravitySessionStore {
         isPullRefreshing: Bool = false,
         isAwaitingHistoricalPrefix: Bool = false
     ) -> ChatPagingEnvironmentState {
-        let summary = summaries.first(where: {
-            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
-        })
+        let summary = routingSummary(for: cascadeId)
         let isCloud = resolveEffectiveCloudRuntime(for: cascadeId, summary: summary)
         let budget = currentNetworkBudget()
         let recommendedSteps = recommendedHistoryPageSize()
@@ -4922,9 +4910,7 @@ extension AntigravitySessionStore {
         let contiguousCacheFloor = cachedContiguousFloorBefore(cascadeId: cascadeId, beforeStepIndex: oldestLoadedIndex)
         let targetBeforeIndex = explicitBeforeStepIndex ?? (applyToVisibleTimeline ? oldestLoadedIndex : contiguousCacheFloor)
 
-        let summary = summaries.first(where: {
-            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
-        })
+        let summary = routingSummary(for: cascadeId)
         let isCloud = resolveEffectiveCloudRuntime(for: cascadeId, summary: summary)
 
         let scope = currentPagingScopeKey(for: cascadeId)
