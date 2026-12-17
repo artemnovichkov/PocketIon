@@ -206,7 +206,7 @@ public data class CascadeChatState(
     public val activeSubagentWaitingSteps: List<CascadeStep>
         get() = pendingSubagentWaitingStepsByCascadeId[activeCascadeId]
             .orEmpty()
-            .filter { it.isWaitingForUser }
+            .filter { it.isWaitingForUser && it.isSubagentWaitingStep }
 
     public fun pendingWaitingStepsFor(
         cascadeId: String,
