@@ -146,6 +146,9 @@ public struct AgentsHomeViewController: View {
         if !store.isSummaryHostOnline(summary) {
             return lang.t("Host offline", "主机离线")
         }
+        if store.approvalNeedsCheck(summary.cascadeId) {
+            return lang.t("Approval unconfirmed", "审批结果待核对")
+        }
         if let failureReason = failedApprovalReasonsByCascadeId[summary.cascadeId] {
             return lang.t("Failed · \(failureReason)", "失败 · \(failureReason)")
         }
@@ -777,7 +780,7 @@ public struct AgentsHomeViewController: View {
         let visibleItems = waitingExpanded ? summaries : Array(summaries.prefix(3))
         let overflowItems = Array(summaries.dropFirst(visibleItems.count))
         let overflowCount = overflowItems.count
-        let approvableCount = summaries.filter { !store.isWaitingConversationQuestionOnly($0) }.count
+        let approvableCount = summaries.filter { !store.isWaitingConversationQuestionOnly($0) && !store.approvalNeedsCheck($0.cascadeId) }.count
         let showApproveAll = (approvableCount >= 2 && isCurrentHostOnline) || isBatchApproving
         let isAnimated = !store.isVerificationMode || store.isLiveBackendConnected
 
@@ -905,6 +908,11 @@ public struct AgentsHomeViewController: View {
                 )
                 .padding(.leading, PocketIonSpacing.rowTextToTrailingGap)
                 .accessibilityIdentifier("home-needs-you-spinner-\(cid)")
+            } else if store.approvalNeedsCheck(cid) {
+                Button(lang.t("Check status", "核对状态")) {
+                    Task { await store.checkPendingApproval(cid) }
+                }
+                .accessibilityIdentifier("btn-check-approval-\(cid)")
             } else if failureReason != nil && isCurrentHostOnline {
                 Button {
                     AntigravityHaptics.selection()
@@ -941,7 +949,7 @@ public struct AgentsHomeViewController: View {
 
     private func triggerOneTapApproveAll(_ summaries: [CascadeSummary]) {
         guard !isBatchApproving, isCurrentHostOnline else { return }
-        let items = store.buildBatchApprovalItems(for: summaries).filter { !$0.isQuestionOnly }
+        let items = store.buildBatchApprovalItems(for: summaries).filter { !$0.isQuestionOnly && !store.approvalNeedsCheck($0.cascadeId) }
         let targets = items.map { $0.toTarget() }
         guard !targets.isEmpty else { return }
 
@@ -972,7 +980,7 @@ public struct AgentsHomeViewController: View {
                     case .changed:
                         failedCount += 1
                         failedApprovalReasonsByCascadeId[cid] = isZh ? "内容已变化" : "action changed"
-                    case .skippedQuestion:
+                    case .checking, .skippedQuestion:
                         break
                     }
                 }
@@ -1019,7 +1027,7 @@ public struct AgentsHomeViewController: View {
                     )
                 case .changed:
                     failedApprovalReasonsByCascadeId[cid] = isZh ? "内容已变化" : "action changed"
-                case .skippedQuestion:
+                case .checking, .skippedQuestion:
                     break
                 }
             }
@@ -1035,7 +1043,7 @@ public struct AgentsHomeViewController: View {
                 AntigravityHaptics.successNotification()
             case .failed, .changed:
                 AntigravityHaptics.errorNotification()
-            case .skippedQuestion:
+            case .checking, .skippedQuestion:
                 break
             }
         }
