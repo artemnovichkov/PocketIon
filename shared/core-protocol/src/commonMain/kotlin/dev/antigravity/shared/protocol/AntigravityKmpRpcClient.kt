@@ -17017,6 +17017,21 @@ public class AntigravityKmpRpcClient(
         return V233RpcPayloadCodec.parseConversationOverview(res)
     }
 
+    @Throws(Throwable::class)
+    public suspend fun listRunningTasks(
+        conversationId: String,
+        instanceUuid: String?,
+    ): List<dev.antigravity.shared.model.BackgroundTaskItem> {
+        require(conversationId.isNotBlank())
+        val response = callUnaryJson(
+            method = "ListBackgroundTasks",
+            instanceUuidOverride = instanceUuid,
+            allowCrossHostFailover = false,
+            perCallTimeoutMs = 5000L,
+        )
+        return V233RpcPayloadCodec.runningTasks(response, conversationId)
+    }
+
     /**
      * Strictly lazy-loaded `/swarm` board reader supporting both:
      * 1. Direct Cloud (`JetskiRemoteAgentProxyService`: `GetSwarmOverview` + `ListSwarmMembers` + `ListSwarmMessages`)
