@@ -53,6 +53,7 @@ public struct CascadeChatViewController: View {
         var isAwaitingTopReveal: Bool = false
         var topRevealToken: UInt64 = 0
         var topRevealWatcherTask: Task<Void, Never>? = nil
+        var lastHistorySample: (String, TimeInterval)?
         var lastViewportHeightPts: Double = 800.0
         var lastDistanceFromBottomPts: Double = 0.0
         var lastDistanceToLocalTopPts: Double = 800.0
@@ -854,6 +855,8 @@ public struct CascadeChatViewController: View {
         pageSize: Int? = nil
     ) {
         let revealToken = scrollBookkeeping.beginTopRevealWindow()
+        let initialBoundary = store.activeSteps.first?.stepIndex ?? 0
+        let pagingScope = store.currentPagingScopeKey(for: cascadeId)
         let loadTask = store.requestEarlierHistoryPage(
             cascadeId: cascadeId,
             triggerSource: .explicitTopOrRetry,
@@ -867,6 +870,25 @@ public struct CascadeChatViewController: View {
         }
         scrollBookkeeping.topRevealWatcherTask = Task { @MainActor in
             await loadTask.value
+            var boundary = initialBoundary
+            var remaining = 400
+            // One user demand may span at most three bounded pages. Silent prefetch never loops.
+            for _ in 0..<2 {
+                guard !Task.isCancelled, scrollBookkeeping.topRevealToken == revealToken,
+                      store.activeCascadeId == cascadeId, store.isAppInForegroundForPaging,
+                      !store.isNetworkingSuspended, !scrollBookkeeping.isAutoScrollPinnedSnapshot,
+                      store.currentPagingScopeKey(for: cascadeId) == pagingScope,
+                      store.earlierHistoryLoadFailureByCascadeId[cascadeId] == nil,
+                      let start = StepWindowMetrics.processOnlyPrefix(store.activeSteps, before: boundary, remaining: remaining)
+                else { break }
+                remaining -= boundary - start
+                boundary = start
+                guard let next = store.requestEarlierHistoryPage(
+                    cascadeId: cascadeId, triggerSource: .explicitTopOrRetry,
+                    beforeStepIndex: start, applyToVisibleTimeline: true, remainingSearchSteps: remaining
+                ) else { break }
+                await next.value
+            }
             // Yield once so SwiftUI resolves any newly prepended prefix before disarming reveal,
             // and always clear on failure/cancellation/no-progress so speculative prefetches never leak.
             await Task.yield()
@@ -980,15 +1002,30 @@ public struct CascadeChatViewController: View {
                 }
                 _ = await store.revealCachedEarlierHistoryPage(
                     cascadeId: targetCid,
-                    maxSteps: env.recommendedRemotePageSteps
+                    maxSteps: min(400, bufferedSteps)
                 )
                 await Task.yield()
             }
         }
 
+        // Sample subscription changes only. Never delay local scroll work, promotion or explicit retry.
+        let now = ProcessInfo.processInfo.systemUptime
+        let previous = scrollBookkeeping.lastHistorySample
+        let canSample = previous?.0 != targetCid || now - (previous?.1 ?? 0) >= 0.1
+        #if canImport(UIKit)
+        if canSample, signals.distanceToLocalTopPts > 5_000, signals.upwardVelocityPtsPerSec < 0,
+           !signals.isProgrammaticOrBottomSnap, signals.hasSettledInitialScroll,
+           let keep = scrollBookkeeping.timelineController?.historySafetyStep() {
+            scrollBookkeeping.lastHistorySample = (targetCid, now)
+            store.kmpEngine?.trimHistorySubscription(cascadeId: targetCid, keepFrom: keep)
+        }
+        #endif
+
         // 2. Unified remote relay dispatch (silent prefetch-to-cache, zero-duplicate in-flight promotion, or explicit load).
         switch decision.remotePrefetchPlan.action {
         case .prefetchToCache:
+            guard canSample else { return }
+            scrollBookkeeping.lastHistorySample = (targetCid, now)
             if let range = decision.remotePrefetchPlan.targetRange {
                 store.requestEarlierHistoryPage(
                     cascadeId: targetCid,
@@ -1001,10 +1038,9 @@ public struct CascadeChatViewController: View {
         case .adoptInFlightAsExplicit:
             scrollBookkeeping.isAutoScrollPinnedSnapshot = false
             store.isAutoScrollPinnedToBottom = false
-            _ = store.promoteInFlightHistoryPrefetch(
-                cascadeId: targetCid,
-                beforeStepIndex: decision.remotePrefetchPlan.targetRange?.endExclusive,
-                revealOnCompletion: true
+            // The explicit entry adopts a matching in-flight task and checks the revealed page.
+            dispatchExplicitEarlierHistoryReveal(
+                cascadeId: targetCid, beforeStepIndex: decision.remotePrefetchPlan.targetRange?.endExclusive
             )
         case .explicitLoad:
             scrollBookkeeping.isAutoScrollPinnedSnapshot = false
@@ -6463,6 +6499,21 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
     }
 
     // MARK: - UIScrollViewDelegate
+
+    func historySafetyStep() -> Int? {
+        guard let collectionView else { return nil }
+        let point = CGPoint(x: collectionView.bounds.midX, y: collectionView.bounds.minY - 3_000)
+        guard let path = collectionView.indexPathForItem(at: point),
+              let id = dataSource?.itemIdentifier(for: path),
+              let entry = entriesById[id] else { return nil }
+        switch entry {
+        case .singleStep(let step, _, _, _, _, _, _, _, _, _, _, _),
+             .evidenceStepRow(_, let step, _, _):
+            return step.stepIndex
+        default:
+            return nil
+        }
+    }
 
     private func topmostVisibleContentRowId() -> String? {
         guard let collectionView else { return firstRenderedItemId }

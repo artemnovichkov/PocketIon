@@ -37,6 +37,38 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.time.TimeSource
 
+/** Web chat widens only across complete bands already known to contain no visible messages. */
+public object ChatViewportHistory {
+    public fun expansion(windowSize: Int, hiddenAtEdge: Int): Int {
+        val batch = (windowSize / 2).coerceIn(15, 50)
+        var count = batch
+        while (count < batch * 8 && count <= minOf(windowSize, hiddenAtEdge)) count *= 2
+        return count
+    }
+
+    public fun processOnlyPrefix(steps: List<CascadeStep>, before: Int, remaining: Int): Int? {
+        val start = steps.firstOrNull()?.stepIndex ?: return null
+        if (start <= 0 || start >= before || before - start > remaining - 5 || steps.size < before - start) return null
+        for (offset in 0 until before - start) {
+            val step = steps[offset]
+            if (step.stepIndex != start + offset || step.isWaitingForUser || CascadeStep.hasReadableBodyStep(step)) return null
+        }
+        return start
+    }
+
+    public fun olderPageSize(steps: List<CascadeStep>, before: Int, fallback: Int): Int {
+        if (steps.firstOrNull()?.stepIndex != before) return fallback
+        var hidden = 0
+        for (step in steps) {
+            if (hidden == 200 || step.stepIndex != before + hidden ||
+                step.isWaitingForUser || CascadeStep.hasReadableBodyStep(step)
+            ) break
+            hidden++
+        }
+        return expansion(steps.size, hidden)
+    }
+}
+
 internal object DomainMonotonicClock {
     private val origin = TimeSource.Monotonic.markNow()
 
@@ -1492,7 +1524,7 @@ public class ChatHistoryPagingPolicy(
             return none("hysteresis_already_armed_for_gap")
         }
 
-        val withinDistanceThreshold = distanceToRemoteGap <= remoteThresholdPts
+        val withinDistanceThreshold = distanceToRemoteGap <= maxOf(600.0, remoteThresholdPts)
         val withinEtaWindow = etaToRemoteGapMs != null && etaToRemoteGapMs <= prepTimeMs
         if (!withinDistanceThreshold && !withinEtaWindow) {
             return none("outside_remote_prefetch_threshold")
