@@ -1576,6 +1576,11 @@ private struct AntigravityDuoVerifySceneHost<Sidebar: View, RawScene: View>: Vie
                 rawSceneBuilder()
                     .antigravityDuoNavigationBarVisibility()
             }
+        } else if verifyCase == .settings {
+            NavigationStack {
+                rawSceneBuilder()
+                    .toolbar(.hidden, for: .navigationBar)
+            }
         } else {
             rawSceneBuilder()
         }
