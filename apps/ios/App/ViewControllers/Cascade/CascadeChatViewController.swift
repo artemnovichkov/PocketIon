@@ -423,6 +423,9 @@ public struct CascadeChatViewController: View {
         if store.isUnsentLocalNewConversation(store.activeCascadeId) {
             return false
         }
+        if !store.displayItems.isEmpty && store.isSendingActiveMessage {
+            return false
+        }
         if isActivelyConnectingForChat || store.isSyncingLatestSteps {
             return true
         }
@@ -1528,6 +1531,431 @@ public struct CascadeChatViewController: View {
         .frame(height: Self.topStatusSlotHeight)
     }
 
+    #if canImport(UIKit)
+    private func buildLiveTimelineEntries(
+        renderedRows: [CascadeTimelineRow],
+        firstRenderedRowId: String?,
+        activePendingWaitingStep: CascadeStep?,
+        isTurnWaitingForApproval: Bool,
+        allDisplayItemCount: Int,
+        hiddenPrefixCount: Int,
+        bufferedCachedSteps: Int,
+        resolvedTopPaginationState: HistoryPaginationTopState,
+        showExplicitLoadEarlierPill: Bool,
+        assistantFooterEligibleStepIds: Set<String>,
+        latestConversationalStepIndex: Int,
+        lastUserStepIndex: Int?,
+        isCurrentTargetHostOnline: Bool,
+        isHeaderOffline: Bool
+    ) -> (entries: [ChatTimelineEntry], inlineSubagentWaitingsCount: Int) {
+        let subagentWaitings = store.activeSubagentWaitingSteps
+        let dockedWaitingKey: String? = {
+            guard !isTurnStopped,
+                  let docked = activePendingWaitingStep,
+                  docked.effectiveRequestedInteraction != nil else { return nil }
+            return docked.waitingInteractionKey
+        }()
+        let inlineSubagentWaitings = subagentWaitings.filter {
+            $0.waitingInteractionKey != dockedWaitingKey && $0.effectiveRequestedInteraction != nil
+        }
+        let hasExpandedEvidenceStepRow = renderedRows.contains(where: {
+            if case .evidenceStepRow = $0 { return true }
+            return false
+        })
+        var runCommandStepsByIndex: [Int: CascadeStep] = [:]
+        if hasExpandedEvidenceStepRow {
+            for s in store.activeSteps where s.runCommand != nil {
+                runCommandStepsByIndex[s.stepIndex] = s
+            }
+        }
+        var entries: [ChatTimelineEntry] = []
+        entries.reserveCapacity(renderedRows.count + inlineSubagentWaitings.count + 3)
+        let firstStepIdx = store.activeSteps.first?.stepIndex ?? 0
+        if !renderedRows.isEmpty {
+            // Persistent constant-ID, constant-height (`44pt`) top status slot:
+            // never inserted/removed across phase transitions -> 0pt jump & 0 inertia interruption.
+            entries.append(
+                .historyTopStatusSlot(
+                    topState: resolvedTopPaginationState,
+                    hiddenPrefixCount: hiddenPrefixCount,
+                    bufferedCachedSteps: bufferedCachedSteps,
+                    earlierCount: firstStepIdx,
+                    showExplicitLoadEarlierPill: showExplicitLoadEarlierPill
+                )
+            )
+        }
+        for row in renderedRows {
+            let isFirstRow = (row.id == firstRenderedRowId)
+            switch row {
+            case .singleStep(let step, let isTrailingItem):
+                let showFooter = assistantFooterEligibleStepIds.contains(step.id)
+                let isLatestReply = step.id == latestAssistantReplyStepId
+                let isHistoricalFork = showFooter && isLatestReply && step.stepIndex < latestConversationalStepIndex
+                let isLastUserStepForFailedMatch = store.activeFailedSend != nil
+                    && step.type == .userInput
+                    && step.stepIndex == lastUserStepIndex
+                let isAgentReplyInCurrentTurn = CascadeTimelineCompleteness.isAgentReplyBodyStep(step)
+                    && (isLatestReply || lastUserStepIndex == nil || step.stepIndex > lastUserStepIndex!)
+                entries.append(
+                    .singleStep(
+                        step: step,
+                        isTrailingItem: isTrailingItem,
+                        isFirstRow: isFirstRow,
+                        feedback: store.feedbackKind(for: step),
+                        isTargetHostOnline: isCurrentTargetHostOnline,
+                        isCloudConversation: isActiveSessionCloud,
+                        hasWorkspace: activeWorkspaceHasUri,
+                        isHistoricalFork: isHistoricalFork,
+                        isLastUserStepForFailedMatch: isLastUserStepForFailedMatch,
+                        isForkingConversation: store.isForkingConversation,
+                        showAssistantFooter: showFooter,
+                        isLatestAssistantReply: isLatestReply,
+                        isAgentReplyInCurrentTurn: isAgentReplyInCurrentTurn
+                    )
+                )
+            case .evidenceGroupHeader(
+                let groupId,
+                let stepCount,
+                let hasActiveStep,
+                let metadata,
+                let currentStep,
+                let isExpanded,
+                let isTrailingItem
+            ):
+                let isActivelyStreamingTrailing = isTrailingItem && (store.isCascadeStreaming || isTurnWaitingForApproval)
+                entries.append(
+                    .evidenceGroupHeader(
+                        groupId: groupId,
+                        stepCount: stepCount,
+                        hasActiveStep: hasActiveStep,
+                        metadata: metadata,
+                        currentStep: currentStep,
+                        resolvedOutcome: resolvedEvidenceOutcome(
+                            metadata: metadata,
+                            isTrailingItem: isTrailingItem
+                        ),
+                        isExpanded: isExpanded,
+                        isTrailingItem: isTrailingItem,
+                        isFirstRow: isFirstRow,
+                        isPlanExpanded: store.expandedStepPlanGroupIds.contains(groupId),
+                        isActivelyStreamingTrailing: isActivelyStreamingTrailing
+                    )
+                )
+            case .toolGroup(let key, let summary, let expanded, let position):
+                entries.append(.toolGroup(key, summary, expanded, position))
+            case .evidenceStepRow(let groupId, let step, let position, let isLiveTail):
+                entries.append(
+                    .evidenceStepRow(
+                        groupId: groupId,
+                        step: step,
+                        position: position,
+                        isLiveTail: isLiveTail,
+                        isTerminalExpanded: store.isTerminalOutputExpanded(for: step),
+                        outputSource: StepDisplayPathFormatter.outputSource(for: step, stepsByIndex: runCommandStepsByIndex)
+                    )
+                )
+            case .evidenceShowMoreRow(let groupId, let remainingCount, let position):
+                entries.append(
+                    .evidenceShowMoreRow(
+                        groupId: groupId,
+                        remainingCount: remainingCount,
+                        position: position
+                    )
+                )
+            case .evidenceLiveStatusRow(let groupId, let label, let position):
+                entries.append(
+                    .evidenceLiveStatusRow(
+                        groupId: groupId,
+                        label: label,
+                        position: position
+                    )
+                )
+            case .evidenceWaitingRow(let groupId, let step, let position):
+                entries.append(
+                    .evidenceWaitingRow(
+                        groupId: groupId,
+                        step: step,
+                        position: position
+                    )
+                )
+            }
+        }
+        if !subagentWaitings.isEmpty {
+            entries.append(.subagentBlockedHeader(count: subagentWaitings.count))
+            for subStep in inlineSubagentWaitings {
+                entries.append(.subagentWaiting(subStep))
+            }
+        }
+        if let trailingLiveEntry = resolvedTrailingLiveRunningEntry(
+            renderedRows: renderedRows,
+            isHeaderOffline: isHeaderOffline
+        ) {
+            entries.append(trailingLiveEntry)
+        }
+        if backgroundCount > 0 && backgroundOwner == store.activeCascadeId {
+            entries.append(.backgroundSummary(backgroundCount))
+        }
+        let queuedInlineSlots = mappedQueuedInlineSlots()
+        if !queuedInlineSlots.isEmpty && !isStaticESDDFixtureView {
+            let captionState: QueuedInlineCaptionState = {
+                if store.isEditingQueuedMessage { return .editingInPlace }
+                if isHeaderOffline { return .offline(hostName: activeHostDisplayName) }
+                return .online
+            }()
+            entries.append(
+                .queuedInlineSection(
+                    slots: queuedInlineSlots,
+                    editingItemId: store.editingQueuedMessageId,
+                    captionState: captionState
+                )
+            )
+        }
+        if (isHeaderOffline || (reconnectingReadSince != nil && reconnectingReadSince == activeReadTimeout && store.activeFailedSend == nil))
+            && activePendingDraft == nil && !isStaticESDDFixtureView {
+            entries.append(
+                .offlineReconnecting(
+                    isNoInternet: store.hasPairedBackend && !store.isDeviceNetworkReachable,
+                    hostName: activeHostDisplayName,
+                    lastUpdatedAt: resolvedOfflineLastUpdatedAt,
+                    pendingOutboxCount: store.pendingOutboxCount,
+                    isUncachedEmpty: !store.isBrandNewEmptyCascade(store.activeCascadeId) && store.activeSteps.isEmpty
+                )
+            )
+        }
+        return (entries, inlineSubagentWaitings.count)
+    }
+
+    private func computeTimelineRenderFingerprint(
+        allDisplayItemsCount: Int,
+        hiddenPrefixCount: Int,
+        bufferedCachedSteps: Int,
+        effectiveHiddenSuffixCount: Int,
+        showExplicitLoadEarlierPill: Bool,
+        resolvedTopPaginationState: HistoryPaginationTopState,
+        renderedRowsCount: Int,
+        isCurrentTargetHostOnline: Bool,
+        isHeaderOffline: Bool,
+        latestConversationalStepIndex: Int,
+        lastUserStepIndex: Int?,
+        assistantFooterEligibleCount: Int,
+        inlineSubagentWaitingsCount: Int
+    ) -> Int {
+        var hasher = Hasher()
+        hasher.combine(store.displayItemsRevisionByCascadeId[store.activeCascadeId] ?? 0)
+        hasher.combine(store.timelineInteractionRevision)
+        hasher.combine(store.queuedMessages.count)
+        hasher.combine(store.editingQueuedMessageId)
+        hasher.combine(store.unsentQueuedMessages.count)
+        for tombstone in store.unsentQueuedMessages {
+            hasher.combine(tombstone.id)
+        }
+        hasher.combine(latestAssistantReplyStepId)
+        hasher.combine(allDisplayItemsCount)
+        hasher.combine(hiddenPrefixCount)
+        hasher.combine(bufferedCachedSteps)
+        hasher.combine(effectiveHiddenSuffixCount)
+        hasher.combine(hasUnloadedServerHistoryPrefix)
+        hasher.combine(showExplicitLoadEarlierPill)
+        hasher.combine(resolvedTopPaginationState)
+        hasher.combine(activeEarlierHistoryFailure?.message)
+        hasher.combine(renderedRowsCount)
+        hasher.combine(store.isCascadeStreaming)
+        hasher.combine(store.isSendingActiveMessage)
+        hasher.combine(store.activeTurnLatestFocus)
+        hasher.combine(store.activeFailedSend != nil)
+        hasher.combine(isTurnStopped)
+        hasher.combine(isCurrentTargetHostOnline)
+        hasher.combine(isHeaderOffline)
+        hasher.combine(store.isDeviceNetworkReachable)
+        hasher.combine(activeHostDisplayName)
+        hasher.combine(store.pendingOutboxCount)
+        hasher.combine(resolvedOfflineLastUpdatedAt.map { Int($0.timeIntervalSince1970 / 60) })
+        hasher.combine(isActiveSessionCloud)
+        hasher.combine(activeWorkspaceHasUri)
+        hasher.combine(latestConversationalStepIndex)
+        hasher.combine(lastUserStepIndex)
+        hasher.combine(store.isForkingConversation)
+        hasher.combine(assistantFooterEligibleCount)
+        hasher.combine(store.expandedEvidenceGroupIds.count)
+        hasher.combine(store.collapsedLiveEvidenceGroupIds.count)
+        hasher.combine(store.additionalEvidenceStepsByGroup)
+        hasher.combine(store.expandedStepPlanGroupIds.count)
+        hasher.combine(backgroundCount)
+        hasher.combine(store.expandedTerminalStepIds.count)
+        hasher.combine(store.collapsedFailedTerminalStepIds.count)
+        hasher.combine(store.stepFeedbackByStepId.count)
+        hasher.combine(inlineSubagentWaitingsCount)
+        return hasher.finalize()
+    }
+
+    private func liveTimelineCollectionView(
+        timelineEntries: [ChatTimelineEntry],
+        timelineRenderFingerprint: Int,
+        effectiveTopInset: CGFloat,
+        pullToRefreshPolicy: ChatPullToRefreshPolicy,
+        hiddenPrefixCount: Int,
+        firstRenderedItemId: String?,
+        scrollProxy: ScrollViewProxy,
+        allDisplayItems: [CascadeDisplayItem],
+        allItemIds: [String]
+    ) -> some View {
+        let liveLineEntryId: String? = timelineEntries.last(where: { entry in
+            switch entry {
+            case .evidenceStepRow(_, _, _, let isLiveTail, _, _):
+                return isLiveTail
+            case .evidenceLiveStatusRow, .evidenceWaitingRow, .trailingLiveRunning:
+                return true
+            case .evidenceGroupHeader(
+                _, _, _, _, let currentStep, _, _, let isTrailing, _, _, let isActivelyStreamingTrailing
+            ):
+                return isTrailing && isActivelyStreamingTrailing && currentStep != nil
+            default:
+                return false
+            }
+        })?.id
+        let migratedFromCascadeId = store.migratedSourceCascadeId(for: store.activeCascadeId)
+        let storeRef = store
+        return ChatTimelineCollectionView(
+            cascadeId: store.activeCascadeId,
+            migratedFromCascadeId: migratedFromCascadeId,
+            selectionGeneration: store.chatSelectionGeneration,
+            entries: timelineEntries,
+            renderFingerprint: timelineRenderFingerprint,
+            expandedEvidenceGroupCount: store.expandedEvidenceGroupIds.count,
+            topContentInset: effectiveTopInset,
+            isPullToRefreshEnabled: pullToRefreshPolicy.isRefreshControlEnabled,
+            hiddenPrefixCount: hiddenPrefixCount,
+            hasUnloadedServerHistoryPrefix: hasUnloadedServerHistoryPrefix,
+            oldestLoadedStepIndex: store.activeSteps.first?.stepIndex ?? 0,
+            firstRenderedItemId: firstRenderedItemId,
+            liveLineItemId: liveLineEntryId,
+            isAutoScrollPinnedToBottom: store.isAutoScrollPinnedToBottom,
+            scrollToBottomNonce: store.userScrollToBottomNonce,
+            hasSettledInitialScroll: hasSettledInitialScroll,
+            onAttachController: { [weak storeRef] controller in
+                controller?.onVisibilityMilestone = { [weak storeRef] id, stage in
+                    storeRef?.recordChatOpenStage(stage, for: id)
+                }
+                controller?.onFirstReadableContent = { [weak storeRef] id in
+                    storeRef?.kmpEngine?.recordChatOpenStage(cascadeId: id, stage: "readable")
+                }
+                scrollBookkeeping.timelineController = controller
+            },
+            onPullToRefresh: {
+                await performPullToRefresh(hiddenPrefixCount: hiddenPrefixCount)
+            },
+            onOcclusionChanged: { occluded in
+                scrollBookkeeping.latestScrollLayoutSnapshot = ChatScrollLayoutSnapshot(
+                    contentHeight: scrollBookkeeping.latestScrollLayoutSnapshot.contentHeight,
+                    containerHeight: max(1, scrollBookkeeping.latestScrollLayoutSnapshot.containerHeight),
+                    isOccluded: occluded
+                )
+                if scrollOverlayState.isContentOccludedBelowComposer != occluded {
+                    scrollOverlayState.isContentOccludedBelowComposer = occluded
+                }
+            },
+            onScrollabilityChanged: { scrollable in
+                if isTimelineContentScrollable != scrollable {
+                    isTimelineContentScrollable = scrollable
+                }
+            },
+            onLiveLineVisibilityChanged: { isVisible in
+                if scrollOverlayState.isLiveLineVisible != isVisible {
+                    scrollOverlayState.isLiveLineVisible = isVisible
+                }
+            },
+            onUserScrollingChanged: { userDriving in
+                scrollBookkeeping.isUserScrolling = userDriving
+                store.isUiBusyForPreload = userDriving
+                if userDriving {
+                    scrollBookkeeping.cancelAutoScrollSettle()
+                }
+            },
+            onAutoScrollPinnedChanged: { isPinned in
+                scrollBookkeeping.isAutoScrollPinnedSnapshot = isPinned
+                if isPinned {
+                    scrollBookkeeping.isAwaitingTopReveal = false
+                    if hiddenSuffixCount != 0 {
+                        hiddenSuffixCount = 0
+                    }
+                }
+                if store.isAutoScrollPinnedToBottom != isPinned {
+                    store.isAutoScrollPinnedToBottom = isPinned
+                }
+                if scrollOverlayState.isPinnedToBottom != isPinned {
+                    scrollOverlayState.isPinnedToBottom = isPinned
+                }
+            },
+            onScrollViewportChanged: { signals, topContentRowId, distanceFromBottomPts in
+                handleQuantizedScrollViewport(
+                    signals: signals,
+                    topContentRowId: topContentRowId,
+                    distanceFromBottomPts: distanceFromBottomPts,
+                    scrollProxy: scrollProxy,
+                    allDisplayItems: allDisplayItems,
+                    allItemIds: allItemIds,
+                    hiddenPrefixCount: hiddenPrefixCount,
+                    hasUnloadedServerHistoryPrefix: hasUnloadedServerHistoryPrefix
+                )
+            },
+            onRecordAnchorDrift: { driftPts in
+                store.historyPagingEngine.instrumentation.recordAnchorDrift(pts: driftPts)
+            },
+            onTopStallStateChanged: { isStalled in
+                let nowMs = store.historyPagingEngine.nowMonotonicMs()
+                if isStalled {
+                    store.historyPagingEngine.instrumentation.beginTopStallIfNeeded(nowMs: nowMs)
+                } else {
+                    store.historyPagingEngine.instrumentation.endTopStallIfActive(nowMs: nowMs)
+                }
+            },
+            cellContent: { (entry: ChatTimelineEntry) in
+                configuredTimelineCellView(
+                    for: entry,
+                    scrollProxy: scrollProxy,
+                    allItemIds: allItemIds,
+                    hiddenPrefixCount: hiddenPrefixCount,
+                    firstRenderedItemId: firstRenderedItemId
+                )
+            }
+        )
+        .antigravitySoftTopScrollEdge(fadeHeight: 24)
+    }
+    #endif
+
+    private func configuredTimelineCellView(
+        for entry: ChatTimelineEntry,
+        scrollProxy: ScrollViewProxy,
+        allItemIds: [String],
+        hiddenPrefixCount: Int,
+        firstRenderedItemId: String?
+    ) -> some View {
+        timelineCellView(
+            for: entry,
+            scrollProxy: scrollProxy,
+            allItemIds: allItemIds,
+            hiddenPrefixCount: hiddenPrefixCount,
+            firstRenderedItemId: firstRenderedItemId
+        )
+        .environment(\.antigravityInspectArtifact) { uri in
+            inspectedArtifactURI = uri
+        }
+        .environment(\.antigravityOpenImagePreview) { presentation in
+            imagePreviewPresentation = presentation
+        }
+        .environment(\.antigravityShowDesktopOnlyLinkNotice) { kind in
+            handleDesktopOnlyLink(kind)
+        }
+        // Chat cells already provide native `.contextMenu` Copy/Quote/Edit;
+        // disable per-paragraph SwiftUI `.textSelection(.enabled)` so cell
+        // reuse never allocates/tears down `UITextInteraction` + gesture trees.
+        .environment(\.antigravityInlineTextSelectionEnabled, false)
+        // `UIHostingConfiguration` cells don't inherit custom SwiftUI
+        // environment, so forward the Duo profile for the 720pt readable measure.
+        .antigravityReadableContentWidth()
+        .environment(\.antigravityDuoLayoutProfile, duoLayout)
+    }
+
     @ViewBuilder
     private func timelineCellView(
         for entry: ChatTimelineEntry,
@@ -1556,7 +1984,7 @@ public struct CascadeChatViewController: View {
             let isCloudConversation,
             let hasWorkspace,
             let isHistoricalFork,
-            let isLastUserStep,
+            let isLastUserStepForFailedMatch,
             let isForkingConversation,
             let showAssistantFooter,
             let isLatestAssistantReply,
@@ -1570,7 +1998,7 @@ public struct CascadeChatViewController: View {
                 isTrailingItem: isTrailingItem,
                 precomputedHasWorkspace: hasWorkspace,
                 precomputedIsHistoricalFork: isHistoricalFork,
-                precomputedIsLastUserStep: isLastUserStep,
+                precomputedIsLastUserStep: isLastUserStepForFailedMatch,
                 showAssistantFooter: showAssistantFooter,
                 isLatestAssistantReply: isLatestAssistantReply,
                 onRequestRevert: {
@@ -2327,374 +2755,54 @@ public struct CascadeChatViewController: View {
                         Group {
                             #if canImport(UIKit)
                             if !isStaticESDDFixtureView {
-                                let subagentWaitings = store.activeSubagentWaitingSteps
-                                let dockedWaitingKey: String? = {
-                                    guard !isTurnStopped,
-                                          let docked = activePendingWaitingStep,
-                                          docked.effectiveRequestedInteraction != nil else { return nil }
-                                    return docked.waitingInteractionKey
-                                }()
-                                let inlineSubagentWaitings = subagentWaitings.filter {
-                                    $0.waitingInteractionKey != dockedWaitingKey && $0.effectiveRequestedInteraction != nil
-                                }
                                 let bufferedCachedSteps = store.bufferedCachedStepsAboveLoaded(for: store.activeCascadeId)
                                 let resolvedTopPaginationState = resolvedHistoryTopPaginationState(
                                     allDisplayItemCount: allDisplayItems.count,
                                     hiddenPrefixCount: hiddenPrefixCount,
                                     bufferedCachedSteps: bufferedCachedSteps
                                 )
-                                let hasExpandedEvidenceStepRow = renderedRows.contains(where: {
-                                    if case .evidenceStepRow = $0 { return true }
-                                    return false
-                                })
-                                let runCommandStepsByIndex: [Int: CascadeStep] = {
-                                    guard hasExpandedEvidenceStepRow else { return [:] }
-                                    var map: [Int: CascadeStep] = [:]
-                                    for s in store.activeSteps where s.runCommand != nil {
-                                        map[s.stepIndex] = s
-                                    }
-                                    return map
-                                }()
-                                let timelineEntries: [ChatTimelineEntry] = {
-                                    var entries: [ChatTimelineEntry] = []
-                                    entries.reserveCapacity(renderedRows.count + inlineSubagentWaitings.count + 3)
-                                    let firstStepIdx = store.activeSteps.first?.stepIndex ?? 0
-                                    if !renderedRows.isEmpty {
-                                        // Persistent constant-ID, constant-height (`44pt`) top status slot:
-                                        // never inserted/removed across phase transitions -> 0pt jump & 0 inertia interruption.
-                                        entries.append(
-                                            .historyTopStatusSlot(
-                                                topState: resolvedTopPaginationState,
-                                                hiddenPrefixCount: hiddenPrefixCount,
-                                                bufferedCachedSteps: bufferedCachedSteps,
-                                                earlierCount: firstStepIdx,
-                                                showExplicitLoadEarlierPill: showExplicitLoadEarlierPill
-                                            )
-                                        )
-                                    }
-                                    for row in renderedRows {
-                                        let isFirstRow = (row.id == firstRenderedRowId)
-                                        switch row {
-                                        case .singleStep(let step, let isTrailingItem):
-                                            let isLatestReply = (step.id == latestAssistantReplyStepId)
-                                            let isHistoricalFork = latestConversationalStepIndex >= 0
-                                                && step.stepIndex < latestConversationalStepIndex
-                                            let isLastUserStep = lastUserStepIndex != nil
-                                                && step.stepIndex == lastUserStepIndex
-                                            let isInCurrentTurn = isLatestReply
-                                                || lastUserStepIndex == nil
-                                                || step.stepIndex > lastUserStepIndex!
-                                            entries.append(
-                                                .singleStep(
-                                                    step: step,
-                                                    isTrailingItem: isTrailingItem,
-                                                    isFirstRow: isFirstRow,
-                                                    feedback: store.feedbackKind(for: step),
-                                                    isTargetHostOnline: isCurrentTargetHostOnline,
-                                                    isCloudConversation: isActiveSessionCloud,
-                                                    hasWorkspace: activeWorkspaceHasUri,
-                                                    isHistoricalFork: isHistoricalFork,
-                                                    isLastUserStep: isLastUserStep,
-                                                    isForkingConversation: store.isForkingConversation,
-                                                    showAssistantFooter: assistantFooterEligibleStepIds.contains(step.id),
-                                                    isLatestAssistantReply: isLatestReply,
-                                                    isInCurrentTurn: isInCurrentTurn
-                                                )
-                                            )
-                                        case .evidenceGroupHeader(
-                                            let groupId,
-                                            let stepCount,
-                                            let hasActiveStep,
-                                            let metadata,
-                                            let currentStep,
-                                            let isExpanded,
-                                            let isTrailingItem
-                                        ):
-                                            let isActivelyStreamingTrailing = isTrailingItem && (store.isCascadeStreaming || isTurnWaitingForApproval)
-                                            entries.append(
-                                                .evidenceGroupHeader(
-                                                    groupId: groupId,
-                                                    stepCount: stepCount,
-                                                    hasActiveStep: hasActiveStep,
-                                                    metadata: metadata,
-                                                    currentStep: currentStep,
-                                                    resolvedOutcome: resolvedEvidenceOutcome(
-                                                        metadata: metadata,
-                                                        isTrailingItem: isTrailingItem
-                                                    ),
-                                                    isExpanded: isExpanded,
-                                                    isTrailingItem: isTrailingItem,
-                                                    isFirstRow: isFirstRow,
-                                                    isPlanExpanded: store.expandedStepPlanGroupIds.contains(groupId),
-                                                    isActivelyStreamingTrailing: isActivelyStreamingTrailing
-                                                )
-                                            )
-                                        case .toolGroup(let key, let summary, let expanded, let position):
-                                            entries.append(.toolGroup(key, summary, expanded, position))
-                                        case .evidenceStepRow(let groupId, let step, let position, let isLiveTail):
-                                            entries.append(
-                                                .evidenceStepRow(
-                                                    groupId: groupId,
-                                                    step: step,
-                                                    position: position,
-                                                    isLiveTail: isLiveTail,
-                                                    isTerminalExpanded: store.isTerminalOutputExpanded(for: step),
-                                                    outputSource: StepDisplayPathFormatter.outputSource(for: step, stepsByIndex: runCommandStepsByIndex)
-                                                )
-                                            )
-                                        case .evidenceShowMoreRow(let groupId, let remainingCount, let position):
-                                            entries.append(
-                                                .evidenceShowMoreRow(
-                                                    groupId: groupId,
-                                                    remainingCount: remainingCount,
-                                                    position: position
-                                                )
-                                            )
-                                        case .evidenceLiveStatusRow(let groupId, let label, let position):
-                                            entries.append(
-                                                .evidenceLiveStatusRow(
-                                                    groupId: groupId,
-                                                    label: label,
-                                                    position: position
-                                                )
-                                            )
-                                        case .evidenceWaitingRow(let groupId, let step, let position):
-                                            entries.append(
-                                                .evidenceWaitingRow(
-                                                    groupId: groupId,
-                                                    step: step,
-                                                    position: position
-                                                )
-                                            )
-                                        }
-                                    }
-                                    if !subagentWaitings.isEmpty {
-                                        entries.append(.subagentBlockedHeader(count: subagentWaitings.count))
-                                        for subStep in inlineSubagentWaitings {
-                                            entries.append(.subagentWaiting(subStep))
-                                        }
-                                    }
-                                    if let trailingLiveEntry = resolvedTrailingLiveRunningEntry(
-                                        renderedRows: renderedRows,
-                                        isHeaderOffline: isHeaderOffline
-                                    ) {
-                                        entries.append(trailingLiveEntry)
-                                    }
-                                    if backgroundCount > 0 && backgroundOwner == store.activeCascadeId {
-                                        entries.append(.backgroundSummary(backgroundCount))
-                                    }
-                                    let queuedInlineSlots = mappedQueuedInlineSlots()
-                                    if !queuedInlineSlots.isEmpty && !isStaticESDDFixtureView {
-                                        let captionState: QueuedInlineCaptionState = {
-                                            if store.isEditingQueuedMessage { return .editingInPlace }
-                                            if isHeaderOffline { return .offline(hostName: activeHostDisplayName) }
-                                            return .online
-                                        }()
-                                        entries.append(
-                                            .queuedInlineSection(
-                                                slots: queuedInlineSlots,
-                                                editingItemId: store.editingQueuedMessageId,
-                                                captionState: captionState
-                                            )
-                                        )
-                                    }
-                                    if (isHeaderOffline || (reconnectingReadSince != nil && reconnectingReadSince == activeReadTimeout && store.activeFailedSend == nil))
-                                        && activePendingDraft == nil && !isStaticESDDFixtureView {
-                                        entries.append(
-                                            .offlineReconnecting(
-                                                isNoInternet: store.hasPairedBackend && !store.isDeviceNetworkReachable,
-                                                hostName: activeHostDisplayName,
-                                                lastUpdatedAt: resolvedOfflineLastUpdatedAt,
-                                                pendingOutboxCount: store.pendingOutboxCount,
-                                                isUncachedEmpty: !store.isBrandNewEmptyCascade(store.activeCascadeId) && store.activeSteps.isEmpty
-                                            )
-                                        )
-                                    }
-                                    return entries
-                                }()
-                                let timelineRenderFingerprint: Int = {
-                                    var hasher = Hasher()
-                                    hasher.combine(store.displayItemsRevisionByCascadeId[store.activeCascadeId] ?? 0)
-                                    hasher.combine(store.timelineInteractionRevision)
-                                    hasher.combine(store.queuedMessages.count)
-                                    hasher.combine(store.editingQueuedMessageId)
-                                    hasher.combine(store.unsentQueuedMessages.count)
-                                    for tombstone in store.unsentQueuedMessages {
-                                        hasher.combine(tombstone.id)
-                                    }
-                                    hasher.combine(latestAssistantReplyStepId)
-                                    hasher.combine(allDisplayItems.count)
-                                    hasher.combine(hiddenPrefixCount)
-                                    hasher.combine(bufferedCachedSteps)
-                                    hasher.combine(effectiveHiddenSuffixCount)
-                                    hasher.combine(hasUnloadedServerHistoryPrefix)
-                                    hasher.combine(showExplicitLoadEarlierPill)
-                                    hasher.combine(resolvedTopPaginationState)
-                                    hasher.combine(activeEarlierHistoryFailure?.message)
-                                    hasher.combine(renderedRows.count)
-                                    hasher.combine(store.isCascadeStreaming)
-                                    hasher.combine(store.isSendingActiveMessage)
-                                    hasher.combine(store.activeTurnLatestFocus)
-                                    hasher.combine(store.activeFailedSend != nil)
-                                    hasher.combine(isTurnStopped)
-                                    hasher.combine(isCurrentTargetHostOnline)
-                                    hasher.combine(isHeaderOffline)
-                                    hasher.combine(store.isDeviceNetworkReachable)
-                                    hasher.combine(activeHostDisplayName)
-                                    hasher.combine(store.pendingOutboxCount)
-                                    hasher.combine(resolvedOfflineLastUpdatedAt.map { Int($0.timeIntervalSince1970 / 60) })
-                                    hasher.combine(isActiveSessionCloud)
-                                    hasher.combine(activeWorkspaceHasUri)
-                                    hasher.combine(latestConversationalStepIndex)
-                                    hasher.combine(lastUserStepIndex)
-                                    hasher.combine(store.isForkingConversation)
-                                    hasher.combine(assistantFooterEligibleStepIds.count)
-                                    hasher.combine(store.expandedEvidenceGroupIds.count)
-                                    hasher.combine(store.collapsedLiveEvidenceGroupIds.count)
-                                    hasher.combine(store.additionalEvidenceStepsByGroup)
-                                    hasher.combine(store.expandedStepPlanGroupIds.count)
-                                    hasher.combine(backgroundCount)
-                                    hasher.combine(store.expandedTerminalStepIds.count)
-                                    hasher.combine(store.collapsedFailedTerminalStepIds.count)
-                                    hasher.combine(store.stepFeedbackByStepId.count)
-                                    hasher.combine(inlineSubagentWaitings.count)
-                                    return hasher.finalize()
-                                }()
-                                let liveLineEntryId: String? = timelineEntries.last(where: { entry in
-                                    switch entry {
-                                    case .evidenceStepRow(_, _, _, let isLiveTail, _, _):
-                                        return isLiveTail
-                                    case .evidenceLiveStatusRow, .evidenceWaitingRow, .trailingLiveRunning:
-                                        return true
-                                    case .evidenceGroupHeader(
-                                        _, _, _, _, let currentStep, _, _, let isTrailing, _, _, let isActivelyStreamingTrailing
-                                    ):
-                                        return isTrailing && isActivelyStreamingTrailing && currentStep != nil
-                                    default:
-                                        return false
-                                    }
-                                })?.id
-                                ChatTimelineCollectionView(
-                                    cascadeId: store.activeCascadeId,
-                                    selectionGeneration: store.chatSelectionGeneration,
-                                    entries: timelineEntries,
-                                    renderFingerprint: timelineRenderFingerprint,
-                                    expandedEvidenceGroupCount: store.expandedEvidenceGroupIds.count,
-                                    topContentInset: effectiveTopInset,
-                                    isPullToRefreshEnabled: pullToRefreshPolicy.isRefreshControlEnabled,
+                                let builtTimeline = buildLiveTimelineEntries(
+                                    renderedRows: renderedRows,
+                                    firstRenderedRowId: firstRenderedRowId,
+                                    activePendingWaitingStep: activePendingWaitingStep,
+                                    isTurnWaitingForApproval: isTurnWaitingForApproval,
+                                    allDisplayItemCount: allDisplayItems.count,
                                     hiddenPrefixCount: hiddenPrefixCount,
-                                    hasUnloadedServerHistoryPrefix: hasUnloadedServerHistoryPrefix,
-                                    oldestLoadedStepIndex: store.activeSteps.first?.stepIndex ?? 0,
-                                    firstRenderedItemId: renderedItems.first?.id,
-                                    liveLineItemId: liveLineEntryId,
-                                    isAutoScrollPinnedToBottom: store.isAutoScrollPinnedToBottom,
-                                    scrollToBottomNonce: store.userScrollToBottomNonce,
-                                    hasSettledInitialScroll: hasSettledInitialScroll,
-                                    onAttachController: { controller in
-                                        controller?.onVisibilityMilestone = { [weak store] id, stage in
-                                            store?.recordChatOpenStage(stage, for: id)
-                                        }
-                                        controller?.onFirstReadableContent = { [weak store] id in
-                                            store?.kmpEngine?.recordChatOpenStage(cascadeId: id, stage: "readable")
-                                        }
-                                        scrollBookkeeping.timelineController = controller
-                                    },
-                                    onPullToRefresh: {
-                                        await performPullToRefresh(hiddenPrefixCount: hiddenPrefixCount)
-                                    },
-                                    onOcclusionChanged: { occluded in
-                                        scrollBookkeeping.latestScrollLayoutSnapshot = ChatScrollLayoutSnapshot(
-                                            contentHeight: scrollBookkeeping.latestScrollLayoutSnapshot.contentHeight,
-                                            containerHeight: max(1, scrollBookkeeping.latestScrollLayoutSnapshot.containerHeight),
-                                            isOccluded: occluded
-                                        )
-                                        if scrollOverlayState.isContentOccludedBelowComposer != occluded {
-                                            scrollOverlayState.isContentOccludedBelowComposer = occluded
-                                        }
-                                    },
-                                    onScrollabilityChanged: { scrollable in
-                                        if isTimelineContentScrollable != scrollable {
-                                            isTimelineContentScrollable = scrollable
-                                        }
-                                    },
-                                    onLiveLineVisibilityChanged: { isVisible in
-                                        if scrollOverlayState.isLiveLineVisible != isVisible {
-                                            scrollOverlayState.isLiveLineVisible = isVisible
-                                        }
-                                    },
-                                    onUserScrollingChanged: { userDriving in
-                                        scrollBookkeeping.isUserScrolling = userDriving
-                                        store.isUiBusyForPreload = userDriving
-                                        if userDriving {
-                                            scrollBookkeeping.cancelAutoScrollSettle()
-                                        }
-                                    },
-                                    onAutoScrollPinnedChanged: { isPinned in
-                                        scrollBookkeeping.isAutoScrollPinnedSnapshot = isPinned
-                                        if isPinned {
-                                            scrollBookkeeping.isAwaitingTopReveal = false
-                                            if hiddenSuffixCount != 0 {
-                                                hiddenSuffixCount = 0
-                                            }
-                                        }
-                                        if store.isAutoScrollPinnedToBottom != isPinned {
-                                            store.isAutoScrollPinnedToBottom = isPinned
-                                        }
-                                        if scrollOverlayState.isPinnedToBottom != isPinned {
-                                            scrollOverlayState.isPinnedToBottom = isPinned
-                                        }
-                                    },
-                                    onScrollViewportChanged: { signals, topContentRowId, distanceFromBottomPts in
-                                        handleQuantizedScrollViewport(
-                                            signals: signals,
-                                            topContentRowId: topContentRowId,
-                                            distanceFromBottomPts: distanceFromBottomPts,
-                                            scrollProxy: scrollProxy,
-                                            allDisplayItems: allDisplayItems,
-                                            allItemIds: allItemIds,
-                                            hiddenPrefixCount: hiddenPrefixCount,
-                                            hasUnloadedServerHistoryPrefix: hasUnloadedServerHistoryPrefix
-                                        )
-                                    },
-                                    onRecordAnchorDrift: { driftPts in
-                                        store.historyPagingEngine.instrumentation.recordAnchorDrift(pts: driftPts)
-                                    },
-                                    onTopStallStateChanged: { isStalled in
-                                        let nowMs = store.historyPagingEngine.nowMonotonicMs()
-                                        if isStalled {
-                                            store.historyPagingEngine.instrumentation.beginTopStallIfNeeded(nowMs: nowMs)
-                                        } else {
-                                            store.historyPagingEngine.instrumentation.endTopStallIfActive(nowMs: nowMs)
-                                        }
-                                    },
-                                    cellContent: { entry in
-                                        timelineCellView(
-                                            for: entry,
-                                            scrollProxy: scrollProxy,
-                                            allItemIds: allItemIds,
-                                            hiddenPrefixCount: hiddenPrefixCount,
-                                            firstRenderedItemId: renderedItems.first?.id
-                                        )
-                                        .environment(\.antigravityInspectArtifact) { uri in
-                                            inspectedArtifactURI = uri
-                                        }
-                                        .environment(\.antigravityOpenImagePreview) { presentation in
-                                            imagePreviewPresentation = presentation
-                                        }
-                                        .environment(\.antigravityShowDesktopOnlyLinkNotice) { kind in
-                                            handleDesktopOnlyLink(kind)
-                                        }
-                                        // Chat cells already provide native `.contextMenu` Copy/Quote/Edit;
-                                        // disable per-paragraph SwiftUI `.textSelection(.enabled)` so cell
-                                        // reuse never allocates/tears down `UITextInteraction` + gesture trees.
-                                        .environment(\.antigravityInlineTextSelectionEnabled, false)
-                                        // `UIHostingConfiguration` cells don't inherit custom SwiftUI
-                                        // environment, so forward the Duo profile for the 720pt readable measure.
-                                        .antigravityReadableContentWidth()
-                                        .environment(\.antigravityDuoLayoutProfile, duoLayout)
-                                    }
+                                    bufferedCachedSteps: bufferedCachedSteps,
+                                    resolvedTopPaginationState: resolvedTopPaginationState,
+                                    showExplicitLoadEarlierPill: showExplicitLoadEarlierPill,
+                                    assistantFooterEligibleStepIds: assistantFooterEligibleStepIds,
+                                    latestConversationalStepIndex: latestConversationalStepIndex,
+                                    lastUserStepIndex: lastUserStepIndex,
+                                    isCurrentTargetHostOnline: isCurrentTargetHostOnline,
+                                    isHeaderOffline: isHeaderOffline
                                 )
-                                .antigravitySoftTopScrollEdge(fadeHeight: 24)
+                                let timelineRenderFingerprint = computeTimelineRenderFingerprint(
+                                    allDisplayItemsCount: allDisplayItems.count,
+                                    hiddenPrefixCount: hiddenPrefixCount,
+                                    bufferedCachedSteps: bufferedCachedSteps,
+                                    effectiveHiddenSuffixCount: effectiveHiddenSuffixCount,
+                                    showExplicitLoadEarlierPill: showExplicitLoadEarlierPill,
+                                    resolvedTopPaginationState: resolvedTopPaginationState,
+                                    renderedRowsCount: renderedRows.count,
+                                    isCurrentTargetHostOnline: isCurrentTargetHostOnline,
+                                    isHeaderOffline: isHeaderOffline,
+                                    latestConversationalStepIndex: latestConversationalStepIndex,
+                                    lastUserStepIndex: lastUserStepIndex,
+                                    assistantFooterEligibleCount: assistantFooterEligibleStepIds.count,
+                                    inlineSubagentWaitingsCount: builtTimeline.inlineSubagentWaitingsCount
+                                )
+                                liveTimelineCollectionView(
+                                    timelineEntries: builtTimeline.entries,
+                                    timelineRenderFingerprint: timelineRenderFingerprint,
+                                    effectiveTopInset: effectiveTopInset,
+                                    pullToRefreshPolicy: pullToRefreshPolicy,
+                                    hiddenPrefixCount: hiddenPrefixCount,
+                                    firstRenderedItemId: renderedItems.first?.id,
+                                    scrollProxy: scrollProxy,
+                                    allDisplayItems: allDisplayItems,
+                                    allItemIds: allItemIds
+                                )
                             } else {
                                 ScrollView {
                                     VStack(alignment: .leading, spacing: 9) {
@@ -2761,6 +2869,15 @@ public struct CascadeChatViewController: View {
                         .task(id: store.activeCascadeId) {
                             guard !isStaticESDDFixtureView else { return }
                             let targetCascadeId = store.activeCascadeId
+                            if let anchored = anchoredCascadeId,
+                               store.isInPlaceCascadeMigration(from: anchored, to: targetCascadeId) {
+                                anchoredCascadeId = targetCascadeId
+                                if !hasSettledInitialScroll {
+                                    hasSettledInitialScroll = true
+                                    scrollBookkeeping.hasSettledInitialScrollSnapshot = true
+                                }
+                                return
+                            }
                             guard anchoredCascadeId != targetCascadeId else {
                                 if !hasSettledInitialScroll {
                                     hasSettledInitialScroll = true
@@ -3296,34 +3413,45 @@ public struct CascadeChatViewController: View {
         if !isStaticESDDFixtureView && draftState.draftText != store.composerDraftText {
             draftState.draftText = store.composerDraftText
         }
-        isTurnStopped = false
-        isHostInfoPopoverPresented = false
-        didCopyHostPathInPopover = false
-        draftState.isMentionPopupDismissed = false
-        pendingRevertStep = nil
-        scrollBookkeeping.cancelAllTasks()
-        isLoadingOlderMessages = false
-        isPullRefreshing = false
-        isTimelineContentScrollable = true
-        scrollBookkeeping.isUserScrolling = false
-        scrollBookkeeping.isScrollPhaseIdle = true
-        scrollBookkeeping.isAutoScrollPinnedSnapshot = true
-        store.isAutoScrollPinnedToBottom = true
-        scrollOverlayState.isLiveLineVisible = false
-        if windowStateCascadeId != store.activeCascadeId {
+        let isMigratedInPlace = store.isInPlaceCascadeMigration(
+            from: windowStateCascadeId,
+            to: store.activeCascadeId
+        ) || anchoredCascadeId.map {
+            store.isInPlaceCascadeMigration(from: $0, to: store.activeCascadeId)
+        } == true
+        if isMigratedInPlace {
             windowStateCascadeId = store.activeCascadeId
-            anchoredTopItemId = nil
-            anchoredHiddenPrefixCount = 0
-            hiddenSuffixCount = 0
-            lastTotalDisplayItemCount = 0
-        }
-        if anchoredCascadeId != store.activeCascadeId {
-            hasSettledInitialScroll = false
-            scrollBookkeeping.hasSettledInitialScrollSnapshot = false
-            scrollBookkeeping.initialSettleSnapCount = 0
-            if store.displayItems.isEmpty {
-                scrollOverlayState.isContentOccludedBelowComposer = false
-                scrollBookkeeping.latestScrollLayoutSnapshot = .empty
+            anchoredCascadeId = store.activeCascadeId
+        } else {
+            isTurnStopped = false
+            isHostInfoPopoverPresented = false
+            didCopyHostPathInPopover = false
+            draftState.isMentionPopupDismissed = false
+            pendingRevertStep = nil
+            scrollBookkeeping.cancelAllTasks()
+            isLoadingOlderMessages = false
+            isPullRefreshing = false
+            isTimelineContentScrollable = true
+            scrollBookkeeping.isUserScrolling = false
+            scrollBookkeeping.isScrollPhaseIdle = true
+            scrollBookkeeping.isAutoScrollPinnedSnapshot = true
+            store.isAutoScrollPinnedToBottom = true
+            scrollOverlayState.isLiveLineVisible = false
+            if windowStateCascadeId != store.activeCascadeId {
+                windowStateCascadeId = store.activeCascadeId
+                anchoredTopItemId = nil
+                anchoredHiddenPrefixCount = 0
+                hiddenSuffixCount = 0
+                lastTotalDisplayItemCount = 0
+            }
+            if anchoredCascadeId != store.activeCascadeId {
+                hasSettledInitialScroll = false
+                scrollBookkeeping.hasSettledInitialScrollSnapshot = false
+                scrollBookkeeping.initialSettleSnapCount = 0
+                if store.displayItems.isEmpty {
+                    scrollOverlayState.isContentOccludedBelowComposer = false
+                    scrollBookkeeping.latestScrollLayoutSnapshot = .empty
+                }
             }
         }
         if (store.hasPairedBackend || store.isLiveBackendConnected)
@@ -5579,11 +5707,11 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
         isCloudConversation: Bool,
         hasWorkspace: Bool,
         isHistoricalFork: Bool,
-        isLastUserStep: Bool,
+        isLastUserStepForFailedMatch: Bool,
         isForkingConversation: Bool,
         showAssistantFooter: Bool,
         isLatestAssistantReply: Bool,
-        isInCurrentTurn: Bool
+        isAgentReplyInCurrentTurn: Bool
     )
     case evidenceGroupHeader(
         groupId: String,
@@ -5644,19 +5772,19 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
         case .historyTopStatusSlot:
             return Self.historyTopStatusSlotId
         case .singleStep(let step, _, _, _, _, _, _, _, _, _, _, _, _):
-            return "\(step.id)-\(step.type.rawValue)"
+            return "\(step.displayId)-\(step.type.rawValue)"
         case .evidenceGroupHeader(let groupId, _, _, _, _, _, _, _, _, _, _):
             return groupId
         case .toolGroup(let key, _, _, _):
             return key
         case .evidenceStepRow(let groupId, let step, _, _, _, _):
-            return "\(groupId)-step-\(step.id)"
+            return "\(groupId)-step-\(step.displayId)"
         case .evidenceShowMoreRow(let groupId, _, _):
             return "\(groupId)-show-more"
         case .evidenceLiveStatusRow(let groupId, _, _):
             return "\(groupId)-live-status"
         case .evidenceWaitingRow(let groupId, let step, _):
-            return "\(groupId)-waiting-\(step.id)"
+            return "\(groupId)-waiting-\(step.displayId)"
         case .subagentBlockedHeader:
             return "chat-subagent-blocked-header"
         case .subagentWaiting(let step):
@@ -5765,6 +5893,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
 
     private struct PendingDeferredUpdate {
         let cascadeId: String
+        let migratedFromCascadeId: String?
         let selectionGeneration: UInt64
         let entries: [ChatTimelineEntry]
         let renderFingerprint: Int
@@ -6026,6 +6155,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
 
     func update(
         cascadeId: String,
+        migratedFromCascadeId: String?,
         selectionGeneration: UInt64,
         entries: [ChatTimelineEntry],
         renderFingerprint: Int,
@@ -6063,7 +6193,10 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         syncRefreshControl(isEnabled: isPullToRefreshEnabled)
 
         let isFirstUpdate = lastCascadeId.isEmpty
-        let didSwitchCascade = (cascadeId != lastCascadeId)
+        let isInPlaceMigration = !isFirstUpdate
+            && cascadeId != lastCascadeId
+            && migratedFromCascadeId == lastCascadeId
+        let didSwitchCascade = (cascadeId != lastCascadeId) && !isInPlaceMigration
         let didChangeSelection = didSwitchCascade || (selectionGeneration != lastSelectionGeneration)
         if didChangeSelection {
             reportedFirstRowVisible = false
@@ -6097,6 +6230,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         // when unrelated store updates (e.g. summaries reconnect, keyboard frames, loading pills)
         // re-invoke `updateUIViewController` without altering the active timeline.
         if !didSwitchCascade
+            && !isInPlaceMigration
             && !didRequestExplicitScroll
             && pendingDeferredUpdate == nil
             && !currentItemIds.isEmpty
@@ -6119,6 +6253,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         let isPureTailUpdateWhileScrolling = isActivelyScrolling
             && !isAutoScrollPinnedToBottom
             && !didSwitchCascade
+            && !isInPlaceMigration
             && !didRequestExplicitScroll
             && !didExpandEvidenceGroup
             && !currentItemIds.isEmpty
@@ -6129,6 +6264,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         if isPureTailUpdateWhileScrolling {
             pendingDeferredUpdate = PendingDeferredUpdate(
                 cascadeId: cascadeId,
+                migratedFromCascadeId: migratedFromCascadeId,
                 selectionGeneration: selectionGeneration,
                 entries: entries,
                 renderFingerprint: renderFingerprint,
@@ -6174,7 +6310,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
                 }
             case .evidenceStepRow:
                 hasContentEntry = true
-            case .singleStep(let step, _, _, _, _, _, _, _, _, _, _, _, let isInCurrentTurn):
+            case .singleStep(let step, _, _, _, _, _, _, _, _, _, _, _, let isAgentReplyInCurrentTurn):
                 hasContentEntry = true
                 let hasBody = CascadeTimelineCompleteness.hasReadableBodyStep(step)
                 if hasBody {
@@ -6183,7 +6319,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
                 } else if step.hasReadableConversationText {
                     hasReadableContentEntry = true
                 }
-                if CascadeTimelineCompleteness.isAgentReplyBodyStep(step), isInCurrentTurn {
+                if isAgentReplyInCurrentTurn {
                     hasLatestReplyEntry = true
                 }
                 if step.isErrorMessageStep || step.status == .error || step.status == .cancelled {
@@ -6601,7 +6737,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
                     reportedVisibleContent = true
                     onFirstVisibleContent?(lastCascadeId)
                 }
-            case .singleStep(let step, _, _, _, _, _, _, _, _, _, _, _, let isInCurrentTurn):
+            case .singleStep(let step, _, _, _, _, _, _, _, _, _, _, _, let isAgentReplyInCurrentTurn):
                 if !reportedFirstRowVisible {
                     reportedFirstRowVisible = true
                     onVisibilityMilestone?(lastCascadeId, "visible")
@@ -6619,7 +6755,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
                     reportedReadableContent = true
                     onFirstReadableContent?(lastCascadeId)
                 }
-                if !reportedLatestReplyVisible && CascadeTimelineCompleteness.isAgentReplyBodyStep(step) && isInCurrentTurn {
+                if !reportedLatestReplyVisible && isAgentReplyInCurrentTurn {
                     reportedLatestReplyVisible = true
                     onVisibilityMilestone?(lastCascadeId, "latestReplyVisible")
                 }
@@ -6861,6 +6997,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         pendingDeferredUpdate = nil
         update(
             cascadeId: pending.cascadeId,
+            migratedFromCascadeId: pending.migratedFromCascadeId,
             selectionGeneration: pending.selectionGeneration,
             entries: pending.entries,
             renderFingerprint: pending.renderFingerprint,
@@ -6904,6 +7041,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
 
 private struct ChatTimelineCollectionView<CellContent: View>: UIViewControllerRepresentable {
     let cascadeId: String
+    let migratedFromCascadeId: String?
     let selectionGeneration: UInt64
     let entries: [ChatTimelineEntry]
     let renderFingerprint: Int
@@ -6986,6 +7124,7 @@ private struct ChatTimelineCollectionView<CellContent: View>: UIViewControllerRe
         onAttachController(uiViewController)
         uiViewController.update(
             cascadeId: cascadeId,
+            migratedFromCascadeId: migratedFromCascadeId,
             selectionGeneration: selectionGeneration,
             entries: entries,
             renderFingerprint: renderFingerprint,
