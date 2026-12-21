@@ -953,6 +953,7 @@ extension AntigravitySessionStore {
                     federated.availableRelayInstances,
                     latencyMs: lastPingLatencyMs
                 )
+                await pruneOrphanedCloudRelayHostsIfAuthoritative(federated.availableRelayInstances)
             }
 
             if isRelay, case .localHost(let targetId, let targetName) = effectiveScope {
