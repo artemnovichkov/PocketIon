@@ -11365,6 +11365,135 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun homeProjectPillDoesNotCollapseWhenBranchNameIsLong() {
+        // Pure width-allocation cases matching iOS BalancedPillWidthAllocation
+        assertEquals(
+            dev.antigravity.android.ui.home.BalancedPillWidthAllocation(120, 92),
+            dev.antigravity.android.ui.home.allocateBalancedPillWidths(
+                availableWidthPx = 358,
+                spacingPx = 8,
+                primaryIdealPx = 120,
+                secondaryIdealPx = 92,
+            ),
+        )
+        assertEquals(
+            dev.antigravity.android.ui.home.BalancedPillWidthAllocation(125, 225),
+            dev.antigravity.android.ui.home.allocateBalancedPillWidths(
+                availableWidthPx = 358,
+                spacingPx = 8,
+                primaryIdealPx = 125,
+                secondaryIdealPx = 340,
+            ),
+        )
+        assertEquals(
+            dev.antigravity.android.ui.home.BalancedPillWidthAllocation(258, 92),
+            dev.antigravity.android.ui.home.allocateBalancedPillWidths(
+                availableWidthPx = 358,
+                spacingPx = 8,
+                primaryIdealPx = 290,
+                secondaryIdealPx = 92,
+            ),
+        )
+        assertEquals(
+            dev.antigravity.android.ui.home.BalancedPillWidthAllocation(175, 175),
+            dev.antigravity.android.ui.home.allocateBalancedPillWidths(
+                availableWidthPx = 358,
+                spacingPx = 8,
+                primaryIdealPx = 280,
+                secondaryIdealPx = 340,
+            ),
+        )
+
+        val storage = dev.antigravity.shared.domain.InMemoryProjectionStorage()
+        val coordinator = AntigravityCoreCoordinator(
+            projectionStorage = storage,
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "uuid-dev-mac",
+            hostname = "MacBook-Dev",
+            endpointUrl = "https://antigravity.google.com/r/uuid-dev-mac",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            isOnline = true,
+        )
+        val longBranchName = "perf/automations-create-and-run-latency-verification-benchmark"
+        val demoProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "demo-workspace",
+            name = "demo-workspace",
+            pathDisplay = "~/code/demo-workspace",
+            workspaceUri = "file:///Users/dev/code/demo-workspace",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook-Dev",
+            originInstanceUuid = "uuid-dev-mac",
+            activeBranch = longBranchName,
+            worktrees = listOf(longBranchName),
+        )
+        val seededProjects = listOf(demoProject)
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost,
+            knownHosts = listOf(localHost),
+            userDisplayName = "Dev",
+        )
+        coordinator.workspaceStore.seedFixture(
+            projects = seededProjects,
+            automations = emptyList(),
+            availableRepos = emptyList(),
+            contextCandidates = emptyList(),
+            selectedProjectId = demoProject.id,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = seededProjects,
+            summaries = emptyList(),
+        )
+        coordinator.isVerificationMode = false
+
+        try {
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            val projectBounds = composeRule.onNodeWithTag("home-project-picker")
+                .assertIsDisplayed()
+                .assertTextContains("demo-workspace", substring = false)
+                .fetchSemanticsNode().boundsInRoot
+            val branchBounds = composeRule.onNodeWithTag("home-branch-picker")
+                .assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val composerCardBounds = composeRule.onNodeWithTag("home-composer-card")
+                .fetchSemanticsNode().boundsInRoot
+
+            assertTrue(
+                "Workspace pill must retain readable width instead of collapsing to icon-only " +
+                    "(projectWidth=${projectBounds.width}, branchWidth=${branchBounds.width}, " +
+                    "cardWidth=${composerCardBounds.width})",
+                projectBounds.width >= composerCardBounds.width * 0.28f,
+            )
+            assertTrue(
+                "Branch pill must also retain readable width (branchWidth=${branchBounds.width})",
+                branchBounds.width >= composerCardBounds.width * 0.30f,
+            )
+            assertTrue(
+                "Workspace and branch pills must not overlap " +
+                    "(projectRight=${projectBounds.right}, branchLeft=${branchBounds.left})",
+                projectBounds.right <= branchBounds.left + 1f,
+            )
+            assertTrue(
+                "Branch pill must stay within the composer card bounds " +
+                    "(branchRight=${branchBounds.right}, cardRight=${composerCardBounds.right})",
+                branchBounds.right <= composerCardBounds.right + 1f,
+            )
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
     fun multiUpdateAssistantTurnShowsFooterOnlyOnFinalCompletedReply() {
         val coordinator = AntigravityCoreCoordinator(
             autoPreloadConversations = false,
