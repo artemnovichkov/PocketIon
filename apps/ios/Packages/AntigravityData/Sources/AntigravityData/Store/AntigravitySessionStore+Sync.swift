@@ -3019,6 +3019,9 @@ extension AntigravitySessionStore {
         maxItems: Int = 4
     ) {
         guard !isVerificationMode, !isNetworkingSuspended, isDeviceNetworkReachable else { return }
+        // When KMP engine has an active backend client, KMP owns bounded approval catch-up;
+        // never spawn a duplicate legacy Swift catch-up task even when `rpcClient` stays non-nil as fallback.
+        guard rpcClient != nil, kmpEngine?.hasActiveBackendClient != true else { return }
         guard boundedApprovalCatchUpTask == nil else { return }
         boundedApprovalCatchUpTask = Task { [weak self] in
             guard let self else { return }
@@ -3042,10 +3045,12 @@ extension AntigravitySessionStore {
         stepFetcherOverride: (@Sendable (_ cascadeId: String, _ startIndex: Int, _ endIndex: Int, _ hostId: String) async throws -> [CascadeStep])? = nil
     ) async -> Int {
         guard !isNetworkingSuspended, isDeviceNetworkReachable else { return 0 }
-        // When KMP engine is active and there is no Swift RPC client / test override, KMP owns
-        // bounded approval catch-up. Return early before calling `recordSyncStarted` so Swift's
-        // local `hostSyncHealthTracker` never gets stuck in `.syncing` with 0 verified items.
-        if stepFetcherOverride == nil && rpcClient == nil {
+        // When KMP engine has an active backend client (or there is no Swift RPC client / test
+        // override), KMP owns bounded approval catch-up. Return early before calling
+        // `recordSyncStarted` so Swift neither fires duplicate legacy `GetCascadeTrajectorySteps`
+        // requests outside KMP's circuit/scheduler nor leaves Swift's local `hostSyncHealthTracker`
+        // stuck in `.syncing` with 0 verified items.
+        if stepFetcherOverride == nil && (rpcClient == nil || kmpEngine?.hasActiveBackendClient == true) {
             return 0
         }
         let resolvedHostId: String = {
@@ -3096,7 +3101,7 @@ extension AntigravitySessionStore {
                         allowCrossHostFailover: false,
                         allowNonCriticalRepair: false,
                         repairUnknownSteps: false,
-                        timeoutInterval: 8.0
+                        timeoutInterval: 6.0
                     )
                 } else {
                     continue
