@@ -29,6 +29,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,9 +51,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Cloud
@@ -100,6 +103,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -262,6 +266,7 @@ import kotlinx.coroutines.withContext
  * host switcher pill, search action, centered greeting, needs-approval banner, and bottom
  * project-scoped composer card.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentsHomeScreen(
     coordinator: AntigravityCoreCoordinator,
@@ -486,6 +491,31 @@ fun AgentsHomeScreen(
     val activeTargetSyncState = connectionState.displaySyncState(hostScope, hostSyncHealthMap, coordinator.isVerificationMode)
     val isHostOnline = activeTargetSyncState != HostBusinessSyncState.UNAVAILABLE
     val isCurrentHostOnline = coordinator.isVerificationMode || !connectionState.hasPairedBackend || connectionState.isHostScopeOnline(hostScope)
+
+    var isHomePullRefreshing by remember { mutableStateOf(false) }
+    val homePullRefreshState = rememberPullToRefreshState()
+    val isHomePullToRefreshEnabled = !coordinator.isVerificationMode && connectionState.hasPairedBackend
+
+    fun triggerHomePullRefresh() {
+        if (isHomePullRefreshing || !isHomePullToRefreshEnabled) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            isHomePullRefreshing = true
+            try {
+                if (isHostOnline) {
+                    coordinator.refreshAvailableRelayHosts(verifyEndToEnd = true)
+                    coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+                } else {
+                    coordinator.reconnectNow()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Connection and sync errors are surfaced via connectionState / syncState.
+            } finally {
+                isHomePullRefreshing = false
+            }
+        }
+    }
 
     fun appendSyncSuffix(base: String): String {
         if (coordinator.isVerificationMode || !connectionState.hasPairedBackend || !isHostOnline || isConnectingToHost) {
@@ -893,6 +923,200 @@ fun AgentsHomeScreen(
         }
     }
 
+    fun performBatchHaptic(isSuccess: Boolean) {
+        val constant = if (isSuccess) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.CONFIRM
+            } else {
+                HapticFeedbackConstants.KEYBOARD_TAP
+            }
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.REJECT
+            } else {
+                HapticFeedbackConstants.LONG_PRESS
+            }
+        }
+        view.performHapticFeedback(constant)
+    }
+
+    fun launchBatchApprovals(
+        targetSummaries: List<CascadeSummary>,
+        isSingleRetry: Boolean,
+    ) {
+        if (!isCurrentHostOnline) return
+        if (!isSingleRetry && isBatchApproving) return
+        val items = coordinator.buildBatchApprovalItems(targetSummaries)
+            .filter { !it.isQuestionOnly && it.cascadeId !in pendingChecks }
+        val targets = items.map { it.toTarget() }
+        if (targets.isEmpty()) return
+
+        if (!isSingleRetry) {
+            isBatchApproving = true
+        }
+        val targetIds = targets.map { it.cascadeId }.toSet()
+        val snapshotById = targetSummaries.associateBy { it.cascadeId }
+        approvingCascadeIds = approvingCascadeIds + targetIds
+        targetIds.forEach { failedApprovalReasons.remove(it) }
+        val isZh = lang == AppLanguage.ZH_HANS
+
+        scope.launch {
+            var approvedCount = 0
+            var failedCount = 0
+            coordinator.resolveBatchApprovals(
+                targets = targets,
+                maxConcurrency = 4,
+                onItemResolved = { cid, outcome ->
+                    approvingCascadeIds = approvingCascadeIds - cid
+                    when (outcome) {
+                        BatchApprovalItemOutcome.Approved -> {
+                            approvedCount += 1
+                            failedApprovalReasons.remove(cid)
+                            if (!style.reducedMotion) {
+                                snapshotById[cid]?.let { snapshot ->
+                                    collapsingApprovedRows[cid] = snapshot
+                                }
+                            }
+                        }
+                        is BatchApprovalItemOutcome.Failed -> {
+                            failedCount += 1
+                            failedApprovalReasons[cid] = ApprovalRiskClassifier.conciseFailureReason(
+                                rawReason = outcome.message,
+                                isChinese = isZh,
+                            )
+                        }
+                        BatchApprovalItemOutcome.Changed -> {
+                            failedCount += 1
+                            failedApprovalReasons[cid] = if (isZh) "内容已变化" else "action changed"
+                        }
+                        BatchApprovalItemOutcome.Checking -> { failedApprovalReasons.remove(cid) }
+                        BatchApprovalItemOutcome.SkippedQuestion -> Unit
+                    }
+                },
+            )
+            if (!isSingleRetry) {
+                isBatchApproving = false
+            }
+            approvingCascadeIds = approvingCascadeIds - targetIds
+
+            if (failedCount > 0) {
+                performBatchHaptic(isSuccess = false)
+            } else if (approvedCount > 0) {
+                performBatchHaptic(isSuccess = true)
+            }
+        }
+    }
+
+    fun openHomeRow(id: String, inSheet: Boolean) {
+        if (inSheet) {
+            selectedConversation = id
+            openList = null
+        } else {
+            onOpenConversation(id)
+        }
+    }
+
+    val renderWaiting: @Composable (CascadeSummary, PocketIonSegmentedPosition, Int, Boolean) -> Unit = { summary, pos, idx, inSheet ->
+        val relTime = AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, lang)
+        val isQuestionOnly = coordinator.isWaitingConversationQuestionOnly(summary)
+        val request = coordinator.buildBatchApprovalItems(listOf(summary)).firstOrNull()
+        val action = when {
+            isQuestionOnly -> tr("Answer a question", "回答问题")
+            request?.isCommandPreview == true -> tr("Run a command", "运行命令")
+            waitingIconForSummary(summary) == Icons.Rounded.Public -> tr("Open a page", "打开页面")
+            else -> tr("Review request", "查看请求")
+        }
+        val waitingReason = if (request?.riskLevel == dev.antigravity.shared.domain.ApprovalRiskLevel.HIGH) {
+            action + tr(" · risky", " · 高风险")
+        } else action
+        val failureReason = failedApprovalReasons[summary.cascadeId]
+        val subtitleText = when {
+            summary.cascadeId in pendingChecks -> tr("Approval unconfirmed", "审批结果待核对")
+            !isCurrentHostOnline -> tr("Host offline", "主机离线")
+            failureReason != null -> tr("Failed · $failureReason", "失败 · $failureReason")
+            relTime.isNotBlank() -> "$waitingReason · $relTime"
+            else -> waitingReason
+        }
+        HomeNeedsYouSegmentedRow(
+            title = coordinator.displayTitleForSummary(summary),
+            subtitle = subtitleText,
+            isWaiting = true,
+            waitingIcon = waitingIconForSummary(summary),
+            animated = !coordinator.isVerificationMode,
+            segmentPosition = pos,
+            isOffline = !isCurrentHostOnline,
+            isApproving = summary.cascadeId in approvingCascadeIds,
+            failureReason = failureReason,
+            onCheckClick = if (summary.cascadeId in pendingChecks) {
+                { coordinator.requestApprovalCheck(summary.cascadeId) }
+            } else null,
+            onRetryClick = if (failureReason != null && isCurrentHostOnline) {
+                {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    launchBatchApprovals(
+                        targetSummaries = listOf(summary),
+                        isSingleRetry = true,
+                    )
+                }
+            } else {
+                null
+            },
+            cascadeIdForTags = summary.cascadeId,
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                openHomeRow(summary.cascadeId, inSheet)
+            },
+            modifier = if (inSheet) {
+                Modifier.testTag("home-approval-item-${summary.cascadeId}")
+            } else if (idx == 0) {
+                Modifier.testTag("home-needs-approval-banner")
+            } else {
+                Modifier.testTag("home-needs-approval-item-${summary.cascadeId}")
+            },
+        )
+    }
+
+    val renderRunning: @Composable (CascadeSummary, PocketIonSegmentedPosition, Boolean) -> Unit = { summary, pos, inSheet ->
+        val activity by remember(coordinator, summary.cascadeId) {
+            coordinator.chatState.map { state ->
+                val steps = state.stepsByCascadeId[summary.cascadeId].orEmpty()
+                val user = steps.lastOrNull { it.type == dev.antigravity.shared.model.CortexStepType.USER_INPUT }
+                val focus = steps.asReversed().asSequence().takeWhile { it !== user }
+                    .mapNotNull { it.focusUpdate?.trim()?.takeIf(String::isNotEmpty) }.firstOrNull()
+                focus to user?.takeUnless { it.isQueuedInOutbox || it.isOptimisticLocal }?.createdAtEpochMs
+            }.distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = Pair<String?, Long?>(null, null))
+        val runtimePrefix = if (summary.isCloud) {
+            tr("Cloud", "云端")
+        } else {
+            summary.originHostName?.takeIf { it.isNotBlank() } ?: tr("Desktop", "桌面设备")
+        }
+        val isStaleRunning = !coordinator.isVerificationMode &&
+            (activeTargetSyncState == HostBusinessSyncState.STALE ||
+                activeTargetSyncState == HostBusinessSyncState.DEGRADED)
+        val runningRowSubtitle = if (isStaleRunning) {
+            val relTime = AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, lang)
+            if (relTime.isNotBlank()) {
+                tr("Updated $relTime · Syncing", "上次更新 $relTime · 正在恢复同步")
+            } else {
+                tr("Syncing latest status", "正在恢复同步")
+            }
+        } else {
+            runningSubtitle(runtimePrefix, summary, activity.first)
+        }
+        HomeNeedsYouSegmentedRow(
+            title = coordinator.displayTitleForSummary(summary),
+            subtitle = runningRowSubtitle,
+            startedAt = activity.second?.takeUnless { isStaleRunning },
+            isWaiting = false,
+            waitingIcon = Icons.Rounded.Terminal,
+            animated = !coordinator.isVerificationMode,
+            segmentPosition = pos,
+            onClick = { openHomeRow(summary.cascadeId, inSheet) },
+            modifier = Modifier.testTag(if (inSheet) "sheet-running-${summary.cascadeId}" else "home-running-item-${summary.cascadeId}"),
+        )
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1058,8 +1282,8 @@ fun AgentsHomeScreen(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = RoundedCornerShape(16.dp),
                         ) {
-                            if (!coordinator.isVerificationMode && connectionState.hasPairedBackend) {
-                                if (!isHostOnline && !isConnectingToHost) {
+                            if (!coordinator.isVerificationMode && connectionState.hasPairedBackend && !isHostOnline) {
+                                if (!isConnectingToHost) {
                                     var menuRemainingSec by remember(hostMenuExpanded, connectionState.nextReconnectAtEpochMs) {
                                         mutableStateOf(
                                             connectionState.nextReconnectAtEpochMs?.let { nextAt ->
@@ -1110,9 +1334,7 @@ fun AgentsHomeScreen(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            text = if (isHostOnline) {
-                                                tr("Sync Now", "立即同步")
-                                            } else if (connectionState.requiresCloudSignIn) {
+                                            text = if (connectionState.requiresCloudSignIn) {
                                                 tr("Sign in with Google", "重新登录 Google")
                                             } else {
                                                 tr("Reconnect Now", "立即重连")
@@ -1130,18 +1352,13 @@ fun AgentsHomeScreen(
                                     },
                                     onClick = {
                                         hostMenuExpanded = false
-                                        if (!isHostOnline && connectionState.requiresCloudSignIn) {
+                                        if (connectionState.requiresCloudSignIn) {
                                             onOpenReSignIn()
                                             return@DropdownMenuItem
                                         }
                                         scope.launch {
                                             try {
-                                                if (isHostOnline) {
-                                                    coordinator.refreshAvailableRelayHosts(verifyEndToEnd = true)
-                                                    coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
-                                                } else {
-                                                    coordinator.reconnectNow()
-                                                }
+                                                coordinator.reconnectNow()
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (_: Throwable) {
@@ -1152,7 +1369,7 @@ fun AgentsHomeScreen(
                                             }
                                         }
                                     },
-                                    modifier = Modifier.testTag("host-option-sync-now"),
+                                    modifier = Modifier.testTag("host-option-reconnect"),
                                 )
                                 HorizontalDivider(color = colors.subtleDivider)
                             }
@@ -1313,150 +1530,6 @@ fun AgentsHomeScreen(
                 }
             }
 
-            if (connectionState.isDemoMode) {
-                Surface(
-                    onClick = onExitDemoMode,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .testTag("home-demo-mode-banner"),
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceCard,
-                    border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.35f)),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        StatusDot(color = colors.accentPeriwinkle, size = 8.dp, glow = false)
-                        Text(
-                            text = tr(
-                                "Offline Demo · Sample data",
-                                "离线演示模式 · 本地示例数据",
-                            ),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.inkReading,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = tr("Pair Host", "配对主机"),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.accentPeriwinkle,
-                            modifier = Modifier.testTag("btn-exit-demo-mode"),
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = colors.accentPeriwinkle,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-
-            if (shouldShowHomeCloudReauthBanner(
-                    isVerificationMode = coordinator.isVerificationMode,
-                    connectionState = connectionState,
-                    isConnectingToHost = isConnectingToHost,
-                )
-            ) {
-                Surface(
-                    onClick = onOpenReSignIn,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .testTag("home-google-reauth-banner"),
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.surfaceAmberTint,
-                    border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.35f)),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        StatusDot(color = colors.statusWaiting, size = 8.dp, glow = false)
-                        Text(
-                            text = tr(
-                                "Google sign-in session required. Tap to sign in.",
-                                "需要登录 Google 会话，点击立即登录。",
-                            ),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
-                            color = colors.inkReading,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = colors.accentPeriwinkle,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            } else if (!syncState.errorText.isNullOrBlank() &&
-                syncState.errorText!!.contains("Cloud state sync failed")
-            ) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .testTag("home-cloud-sync-error-banner"),
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceCard,
-                    border = BorderStroke(1.dp, colors.statusError.copy(alpha = 0.35f)),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StatusDot(color = colors.statusError, size = 7.dp, glow = false)
-                        Text(
-                            text = tr(
-                                syncState.errorText.orEmpty(),
-                                "Antigravity 云端状态同步重试 3 次后失败，请点击重试或下拉刷新。",
-                            ),
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                            color = colors.inkReading,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = {
-                                scope.launch {
-                                    try {
-                                        coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (_: Throwable) {
-                                        // Error state remains visible in syncState.errorText.
-                                    }
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("btn-home-cloud-sync-retry"),
-                        ) {
-                            Text(
-                                text = tr("Retry", "重试"),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.accentPeriwinkle,
-                            )
-                        }
-                    }
-                }
-            }
-
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -1465,312 +1538,318 @@ fun AgentsHomeScreen(
                     Column(modifier = Modifier.fillMaxSize()) {
                         val approvalCount = waitingApprovalSummaries.size
                         val hasBothHomeLists = showNeedsApprovalBanner && approvalCount > 0 && runningSummaries.isNotEmpty()
+                        val homeScrollState = rememberScrollState()
+                        val showHomeStatusBanners = connectionState.isDemoMode ||
+                            shouldShowHomeCloudReauthBanner(
+                                isVerificationMode = coordinator.isVerificationMode,
+                                connectionState = connectionState,
+                                isConnectingToHost = isConnectingToHost,
+                            ) ||
+                            (!syncState.errorText.isNullOrBlank() &&
+                                syncState.errorText!!.contains("Cloud state sync failed"))
 
-                        // Board 027 (Calm) & Board 033 (Many Waiting) Hero Canvas
-                        Box(
+                        // Material 3 / M3 Expressive native pull-to-refresh wrapping the scrollable Home canvas
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .antigravityDismissKeyboardOnTap(
-                                    enabled = homeSlashMatches.isEmpty() && homeMentionContext == null,
+                                .pullToRefresh(
+                                    isRefreshing = isHomePullRefreshing,
+                                    state = homePullRefreshState,
+                                    enabled = isHomePullToRefreshEnabled &&
+                                        homeSlashMatches.isEmpty() &&
+                                        homeMentionContext == null,
+                                    onRefresh = ::triggerHomePullRefresh,
                                 )
-                                .padding(horizontal = if (hasBothHomeLists) spacing.s20 else spacing.s24)
-                                .testTag("home-hero-canvas"),
-                            contentAlignment = if (hasBothHomeLists) Alignment.TopStart else Alignment.CenterStart,
+                                .testTag("home-pull-refresh"),
                         ) {
-                            if (showGreeting) {
-                                val greetingDisplayName = if (coordinator.isVerificationMode) {
-                                    connectionState.userDisplayName ?: "Alex"
-                                } else {
-                                    connectionState.userDisplayName
-                                }
-                                val heroGreetingText = remember(greetingDisplayName, lang) {
-                                    UserGreetingFormatter.homeHeroGreeting(greetingDisplayName, language = lang)
-                                }
-                                val heroHeadlineText = tr(
-                                    "I’m PocketIon, your Personal Dev Agent.",
-                                    "我是 PocketIon，你的个人助理。",
-                                )
-                                if (hasBothHomeLists) {
-                                    val busyHeadlineText = tr(
-                                        (if (approvalCount == 1) "1 needs you" else "$approvalCount need you") +
-                                            " · ${runningSummaries.size} running",
-                                        "$approvalCount 项待处理 · ${runningSummaries.size} 项运行中",
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(spacing.s12),
-                                        modifier = Modifier.padding(vertical = spacing.s8),
-                                    ) {
-                                        PocketIonBrandMark(size = 40.dp, tint = colors.inkReading)
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                text = heroGreetingText,
-                                                style = style.typography.bodyMedium,
-                                                color = colors.inkSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.testTag("home-greeting"),
-                                            )
-                                            Text(
-                                                text = busyHeadlineText,
-                                                style = style.typography.titleMedium,
-                                                color = colors.inkReading,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.testTag("home-greeting-subtitle"),
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = Alignment.Start,
-                                    ) {
-                                        Surface(
-                                            modifier = Modifier.size(spacing.s48),
-                                            shape = RoundedCornerShape(radii.md12),
-                                            color = colors.surfacePopover,
-                                            border = BorderStroke(style.metrics.dividerThickness, colors.cardBorder),
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                PocketIonBrandMark(
-                                                    size = spacing.s28,
-                                                    tint = colors.inkReading,
-                                                )
+                            val viewportHeight = maxHeight
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(homeScrollState)
+                                    .antigravityDismissKeyboardOnTap(
+                                        enabled = homeSlashMatches.isEmpty() && homeMentionContext == null,
+                                    ),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = viewportHeight),
+                                    verticalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    // Top slot: contextual status banners (plus compact hero when both lists are active)
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        if (connectionState.isDemoMode) {
+                                            Surface(
+                                                onClick = onExitDemoMode,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                                    .testTag("home-demo-mode-banner"),
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = colors.surfaceCard,
+                                                border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.35f)),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    StatusDot(color = colors.accentPeriwinkle, size = 8.dp, glow = false)
+                                                    Text(
+                                                        text = tr(
+                                                            "Offline Demo · Sample data",
+                                                            "离线演示模式 · 本地示例数据",
+                                                        ),
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            fontSize = 13.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                        ),
+                                                        color = colors.inkReading,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Text(
+                                                        text = tr("Pair Host", "配对主机"),
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = colors.accentPeriwinkle,
+                                                        modifier = Modifier.testTag("btn-exit-demo-mode"),
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.ChevronRight,
+                                                        contentDescription = null,
+                                                        tint = colors.accentPeriwinkle,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
                                             }
                                         }
-                                        Spacer(modifier = Modifier.height(spacing.s12))
-                                        Text(
-                                            text = heroGreetingText,
-                                            style = style.typography.bodyLarge,
-                                            color = colors.inkSecondary,
-                                            modifier = Modifier.testTag("home-greeting"),
-                                        )
-                                        Spacer(modifier = Modifier.height(spacing.s2))
-                                        Text(
-                                            text = heroHeadlineText,
-                                            style = style.typography.headlineMedium.copy(
-                                                fontSize = 30.sp,
-                                                lineHeight = 38.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            ),
-                                            color = colors.inkReading,
-                                            modifier = Modifier.testTag("home-greeting-subtitle"),
-                                        )
-                                    }
-                                }
-                            }
-                        }
 
-                        // Boards 027 & 033: Segmented `Needs you` & `Running` stack directly above composer
-                        if (homeSlashMatches.isEmpty() && homeMentionContext == null && showNeedsApprovalBanner) {
-                            fun performBatchHaptic(isSuccess: Boolean) {
-                                val constant = if (isSuccess) {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                        HapticFeedbackConstants.CONFIRM
-                                    } else {
-                                        HapticFeedbackConstants.KEYBOARD_TAP
-                                    }
-                                } else {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                        HapticFeedbackConstants.REJECT
-                                    } else {
-                                        HapticFeedbackConstants.LONG_PRESS
-                                    }
-                                }
-                                view.performHapticFeedback(constant)
-                            }
+                                        if (shouldShowHomeCloudReauthBanner(
+                                                isVerificationMode = coordinator.isVerificationMode,
+                                                connectionState = connectionState,
+                                                isConnectingToHost = isConnectingToHost,
+                                            )
+                                        ) {
+                                            Surface(
+                                                onClick = onOpenReSignIn,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                                    .testTag("home-google-reauth-banner"),
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = colors.surfaceAmberTint,
+                                                border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.35f)),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    StatusDot(color = colors.statusWaiting, size = 8.dp, glow = false)
+                                                    Text(
+                                                        text = tr(
+                                                            "Google sign-in session required. Tap to sign in.",
+                                                            "需要登录 Google 会话，点击立即登录。",
+                                                        ),
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                                                        color = colors.inkReading,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.ChevronRight,
+                                                        contentDescription = null,
+                                                        tint = colors.accentPeriwinkle,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                        } else if (!syncState.errorText.isNullOrBlank() &&
+                                            syncState.errorText!!.contains("Cloud state sync failed")
+                                        ) {
+                                            Surface(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                                    .testTag("home-cloud-sync-error-banner"),
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = colors.surfaceCard,
+                                                border = BorderStroke(1.dp, colors.statusError.copy(alpha = 0.35f)),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    StatusDot(color = colors.statusError, size = 7.dp, glow = false)
+                                                    Text(
+                                                        text = tr(
+                                                            syncState.errorText.orEmpty(),
+                                                            "Antigravity 云端状态同步重试 3 次后失败，请点击重试或下拉刷新。",
+                                                        ),
+                                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                                                        color = colors.inkReading,
+                                                        maxLines = 3,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    TextButton(
+                                                        onClick = {
+                                                            scope.launch {
+                                                                try {
+                                                                    coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+                                                                } catch (e: CancellationException) {
+                                                                    throw e
+                                                                } catch (_: Throwable) {
+                                                                    // Error state remains visible in syncState.errorText.
+                                                                }
+                                                            }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                        modifier = Modifier.testTag("btn-home-cloud-sync-retry"),
+                                                    ) {
+                                                        Text(
+                                                            text = tr("Retry", "重试"),
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = colors.accentPeriwinkle,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
 
-                            fun launchBatchApprovals(
-                                targetSummaries: List<CascadeSummary>,
-                                isSingleRetry: Boolean,
-                            ) {
-                                if (!isCurrentHostOnline) return
-                                if (!isSingleRetry && isBatchApproving) return
-                                val items = coordinator.buildBatchApprovalItems(targetSummaries)
-                                    .filter { !it.isQuestionOnly && it.cascadeId !in pendingChecks }
-                                val targets = items.map { it.toTarget() }
-                                if (targets.isEmpty()) return
-
-                                if (!isSingleRetry) {
-                                    isBatchApproving = true
-                                }
-                                val targetIds = targets.map { it.cascadeId }.toSet()
-                                val snapshotById = targetSummaries.associateBy { it.cascadeId }
-                                approvingCascadeIds = approvingCascadeIds + targetIds
-                                targetIds.forEach { failedApprovalReasons.remove(it) }
-                                val isZh = lang == AppLanguage.ZH_HANS
-
-                                scope.launch {
-                                    var approvedCount = 0
-                                    var failedCount = 0
-                                    coordinator.resolveBatchApprovals(
-                                        targets = targets,
-                                        maxConcurrency = 4,
-                                        onItemResolved = { cid, outcome ->
-                                            approvingCascadeIds = approvingCascadeIds - cid
-                                            when (outcome) {
-                                                BatchApprovalItemOutcome.Approved -> {
-                                                    approvedCount += 1
-                                                    failedApprovalReasons.remove(cid)
-                                                    if (!style.reducedMotion) {
-                                                        snapshotById[cid]?.let { snapshot ->
-                                                            collapsingApprovedRows[cid] = snapshot
+                                        if (hasBothHomeLists) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .antigravityDismissKeyboardOnTap(
+                                                        enabled = homeSlashMatches.isEmpty() && homeMentionContext == null,
+                                                    )
+                                                    .padding(horizontal = spacing.s20)
+                                                    .testTag("home-hero-canvas"),
+                                                contentAlignment = Alignment.TopStart,
+                                            ) {
+                                                if (showGreeting) {
+                                                    val greetingDisplayName = if (coordinator.isVerificationMode) {
+                                                        connectionState.userDisplayName ?: "Alex"
+                                                    } else {
+                                                        connectionState.userDisplayName
+                                                    }
+                                                    val heroGreetingText = remember(greetingDisplayName, lang) {
+                                                        UserGreetingFormatter.homeHeroGreeting(greetingDisplayName, language = lang)
+                                                    }
+                                                    val busyHeadlineText = tr(
+                                                        (if (approvalCount == 1) "1 needs you" else "$approvalCount need you") +
+                                                            " · ${runningSummaries.size} running",
+                                                        "$approvalCount 项待处理 · ${runningSummaries.size} 项运行中",
+                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(spacing.s12),
+                                                        modifier = Modifier.padding(vertical = spacing.s8),
+                                                    ) {
+                                                        PocketIonBrandMark(size = 40.dp, tint = colors.inkReading)
+                                                        Column(Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = heroGreetingText,
+                                                                style = style.typography.bodyMedium,
+                                                                color = colors.inkSecondary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.testTag("home-greeting"),
+                                                            )
+                                                            Text(
+                                                                text = busyHeadlineText,
+                                                                style = style.typography.titleMedium,
+                                                                color = colors.inkReading,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.testTag("home-greeting-subtitle"),
+                                                            )
                                                         }
                                                     }
                                                 }
-                                                is BatchApprovalItemOutcome.Failed -> {
-                                                    failedCount += 1
-                                                    failedApprovalReasons[cid] = ApprovalRiskClassifier.conciseFailureReason(
-                                                        rawReason = outcome.message,
-                                                        isChinese = isZh,
+                                            }
+                                        } else if (!showHomeStatusBanners) {
+                                            Spacer(modifier = Modifier.height(0.dp))
+                                        }
+                                    }
+
+                                    // Middle slot (Board 027 Calm / Single List): vertically centered Hero Canvas
+                                    if (!hasBothHomeLists) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .antigravityDismissKeyboardOnTap(
+                                                    enabled = homeSlashMatches.isEmpty() && homeMentionContext == null,
+                                                )
+                                                .padding(horizontal = spacing.s24, vertical = spacing.s16)
+                                                .testTag("home-hero-canvas"),
+                                            contentAlignment = Alignment.CenterStart,
+                                        ) {
+                                            if (showGreeting) {
+                                                val greetingDisplayName = if (coordinator.isVerificationMode) {
+                                                    connectionState.userDisplayName ?: "Alex"
+                                                } else {
+                                                    connectionState.userDisplayName
+                                                }
+                                                val heroGreetingText = remember(greetingDisplayName, lang) {
+                                                    UserGreetingFormatter.homeHeroGreeting(greetingDisplayName, language = lang)
+                                                }
+                                                val heroHeadlineText = tr(
+                                                    "I’m PocketIon, your Personal Dev Agent.",
+                                                    "我是 PocketIon，你的个人助理。",
+                                                )
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalAlignment = Alignment.Start,
+                                                ) {
+                                                    Surface(
+                                                        modifier = Modifier.size(spacing.s48),
+                                                        shape = RoundedCornerShape(radii.md12),
+                                                        color = colors.surfacePopover,
+                                                        border = BorderStroke(style.metrics.dividerThickness, colors.cardBorder),
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            PocketIonBrandMark(
+                                                                size = spacing.s28,
+                                                                tint = colors.inkReading,
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(modifier = Modifier.height(spacing.s12))
+                                                    Text(
+                                                        text = heroGreetingText,
+                                                        style = style.typography.bodyLarge,
+                                                        color = colors.inkSecondary,
+                                                        modifier = Modifier.testTag("home-greeting"),
+                                                    )
+                                                    Spacer(modifier = Modifier.height(spacing.s2))
+                                                    Text(
+                                                        text = heroHeadlineText,
+                                                        style = style.typography.headlineMedium.copy(
+                                                            fontSize = 30.sp,
+                                                            lineHeight = 38.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                        ),
+                                                        color = colors.inkReading,
+                                                        modifier = Modifier.testTag("home-greeting-subtitle"),
                                                     )
                                                 }
-                                                BatchApprovalItemOutcome.Changed -> {
-                                                    failedCount += 1
-                                                    failedApprovalReasons[cid] = if (isZh) "内容已变化" else "action changed"
-                                                }
-                                                BatchApprovalItemOutcome.Checking -> { failedApprovalReasons.remove(cid) }
-                                                BatchApprovalItemOutcome.SkippedQuestion -> Unit
                                             }
-                                        },
-                                    )
-                                    if (!isSingleRetry) {
-                                        isBatchApproving = false
+                                        }
                                     }
-                                    approvingCascadeIds = approvingCascadeIds - targetIds
 
-                                    if (failedCount > 0) {
-                                        performBatchHaptic(isSuccess = false)
-                                    } else if (approvedCount > 0) {
-                                        performBatchHaptic(isSuccess = true)
-                                    }
-                                }
-                            }
-
+                                    // Bottom slot (Boards 027 & 033): Segmented `Needs you` & `Running` stack directly above composer
+                                    if (homeSlashMatches.isEmpty() && homeMentionContext == null && showNeedsApprovalBanner) {
                             val visibleRunning = runningSummaries.take(3)
                             val topWaiting = waitingApprovalSummaries.take(3)
-                            fun openHomeRow(id: String, inSheet: Boolean) {
-                                if (inSheet) {
-                                    selectedConversation = id
-                                    openList = null
-                                } else onOpenConversation(id)
-                            }
-                            val renderWaiting: @Composable (CascadeSummary, PocketIonSegmentedPosition, Int, Boolean) -> Unit = { summary, pos, idx, inSheet ->
-                                val relTime = AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, lang)
-                                val isQuestionOnly = coordinator.isWaitingConversationQuestionOnly(summary)
-                                val request = coordinator.buildBatchApprovalItems(listOf(summary)).firstOrNull()
-                                val action = when {
-                                    isQuestionOnly -> tr("Answer a question", "回答问题")
-                                    request?.isCommandPreview == true -> tr("Run a command", "运行命令")
-                                    waitingIconForSummary(summary) == Icons.Rounded.Public -> tr("Open a page", "打开页面")
-                                    else -> tr("Review request", "查看请求")
-                                }
-                                val waitingReason = if (request?.riskLevel == dev.antigravity.shared.domain.ApprovalRiskLevel.HIGH) {
-                                    action + tr(" · risky", " · 高风险")
-                                } else action
-                                val failureReason = failedApprovalReasons[summary.cascadeId]
-                                val subtitleText = when {
-                                    summary.cascadeId in pendingChecks -> tr("Approval unconfirmed", "审批结果待核对")
-                                    !isCurrentHostOnline -> tr("Host offline", "主机离线")
-                                    failureReason != null -> tr("Failed · $failureReason", "失败 · $failureReason")
-                                    relTime.isNotBlank() -> "$waitingReason · $relTime"
-                                    else -> waitingReason
-                                }
-                                HomeNeedsYouSegmentedRow(
-                                    title = coordinator.displayTitleForSummary(summary),
-                                    subtitle = subtitleText,
-                                    isWaiting = true,
-                                    waitingIcon = waitingIconForSummary(summary),
-                                    animated = !coordinator.isVerificationMode,
-                                    segmentPosition = pos,
-                                    isOffline = !isCurrentHostOnline,
-                                    isApproving = summary.cascadeId in approvingCascadeIds,
-                                    failureReason = failureReason,
-                                    onCheckClick = if (summary.cascadeId in pendingChecks) {
-                                        { coordinator.requestApprovalCheck(summary.cascadeId) }
-                                    } else null,
-                                    onRetryClick = if (failureReason != null && isCurrentHostOnline) {
-                                        {
-                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                            launchBatchApprovals(
-                                                targetSummaries = listOf(summary),
-                                                isSingleRetry = true,
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    cascadeIdForTags = summary.cascadeId,
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        openHomeRow(summary.cascadeId, inSheet)
-                                    },
-                                    modifier = if (inSheet) {
-                                        Modifier.testTag("home-approval-item-${summary.cascadeId}")
-                                    } else if (idx == 0) {
-                                        Modifier.testTag("home-needs-approval-banner")
-                                    } else {
-                                        Modifier.testTag("home-needs-approval-item-${summary.cascadeId}")
-                                    },
-                                )
-                            }
-                            val renderRunning: @Composable (CascadeSummary, PocketIonSegmentedPosition, Boolean) -> Unit = { summary, pos, inSheet ->
-                                val activity by remember(coordinator, summary.cascadeId) {
-                                    coordinator.chatState.map { state ->
-                                        val steps = state.stepsByCascadeId[summary.cascadeId].orEmpty()
-                                        val user = steps.lastOrNull { it.type == dev.antigravity.shared.model.CortexStepType.USER_INPUT }
-                                        val focus = steps.asReversed().asSequence().takeWhile { it !== user }
-                                            .mapNotNull { it.focusUpdate?.trim()?.takeIf(String::isNotEmpty) }.firstOrNull()
-                                        focus to user?.takeUnless { it.isQueuedInOutbox || it.isOptimisticLocal }?.createdAtEpochMs
-                                    }.distinctUntilChanged()
-                                }.collectAsStateWithLifecycle(initialValue = Pair<String?, Long?>(null, null))
-                                val runtimePrefix = if (summary.isCloud) {
-                                    tr("Cloud", "云端")
-                                } else {
-                                    summary.originHostName?.takeIf { it.isNotBlank() } ?: tr("Desktop", "桌面设备")
-                                }
-                                val isStaleRunning = !coordinator.isVerificationMode &&
-                                    (activeTargetSyncState == HostBusinessSyncState.STALE ||
-                                        activeTargetSyncState == HostBusinessSyncState.DEGRADED)
-                                val runningRowSubtitle = if (isStaleRunning) {
-                                    val relTime = AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, lang)
-                                    if (relTime.isNotBlank()) {
-                                        tr("Updated $relTime · Syncing", "上次更新 $relTime · 正在恢复同步")
-                                    } else {
-                                        tr("Syncing latest status", "正在恢复同步")
-                                    }
-                                } else {
-                                    runningSubtitle(runtimePrefix, summary, activity.first)
-                                }
-                                HomeNeedsYouSegmentedRow(
-                                    title = coordinator.displayTitleForSummary(summary),
-                                    subtitle = runningRowSubtitle,
-                                    startedAt = activity.second?.takeUnless { isStaleRunning },
-                                    isWaiting = false,
-                                    waitingIcon = Icons.Rounded.Terminal,
-                                    animated = !coordinator.isVerificationMode,
-                                    segmentPosition = pos,
-                                    onClick = { openHomeRow(summary.cascadeId, inSheet) },
-                                    modifier = Modifier.testTag(if (inSheet) "sheet-running-${summary.cascadeId}" else "home-running-item-${summary.cascadeId}"),
-                                )
-                            }
-                            openList?.let { section ->
-                                val waiting = section == HomeList.WAITING
-                                val source = if (waiting) waitingApprovalSummaries else runningSummaries
-                                val allowBatch = waiting && isCurrentHostOnline && !isBatchApproving &&
-                                    source.count { !coordinator.isWaitingConversationQuestionOnly(it) && it.cascadeId !in pendingChecks } >= 1
-                                HomeSectionSheet(
-                                    section = section,
-                                    summaries = source,
-                                    onApprove = if (allowBatch) ({ launchBatchApprovals(source, false) }) else null,
-                                    onDismiss = { openList = null },
-                                ) { summary, position, index ->
-                                    if (waiting) renderWaiting(summary, position, index, true)
-                                    else renderRunning(summary, position, true)
-                                }
-                            }
                             val activeWaitingIds = waitingApprovalSummaries.mapTo(HashSet()) { it.cascadeId }
                             val collapsingVisibleRows = collapsingApprovedRows.values.filter {
                                 it.cascadeId !in activeWaitingIds
@@ -1962,6 +2041,20 @@ fun AgentsHomeScreen(
                                     }
                                 }
                             }
+                                    } else {
+                                        Spacer(modifier = Modifier.height(0.dp))
+                                    }
+                                }
+                            }
+
+                            AntigravityPullToRefreshIndicator(
+                                state = homePullRefreshState,
+                                isRefreshing = isHomePullRefreshing,
+                                animated = !coordinator.isVerificationMode,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .testTag("home-pull-refresh-indicator"),
+                            )
                         }
 
                         // Unboxed Home Project/Branch Capsules + Single Machined Obsidian Composer
@@ -2973,6 +3066,22 @@ fun AgentsHomeScreen(
                                 ),
                         )
                     }
+            }
+        }
+
+        openList?.let { section ->
+            val waiting = section == HomeList.WAITING
+            val source = if (waiting) waitingApprovalSummaries else runningSummaries
+            val allowBatch = waiting && isCurrentHostOnline && !isBatchApproving &&
+                source.count { !coordinator.isWaitingConversationQuestionOnly(it) && it.cascadeId !in pendingChecks } >= 1
+            HomeSectionSheet(
+                section = section,
+                summaries = source,
+                onApprove = if (allowBatch) ({ launchBatchApprovals(source, false) }) else null,
+                onDismiss = { openList = null },
+            ) { summary, position, index ->
+                if (waiting) renderWaiting(summary, position, index, true)
+                else renderRunning(summary, position, true)
             }
         }
 
