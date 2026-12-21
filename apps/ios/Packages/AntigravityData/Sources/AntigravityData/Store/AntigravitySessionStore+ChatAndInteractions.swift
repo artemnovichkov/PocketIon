@@ -3480,6 +3480,16 @@ extension AntigravitySessionStore {
             approvalFailureByKey.removeValue(forKey: approvalKey)
             stepConfirmedWaitingCascadeIds.remove(resolvedCid)
             approvalSyncCoordinator.markSubmissionConfirmed(identity: approvalIdentity)
+            hostSyncHealthTracker.recordApprovalVerified(hostId: approvalHostId, fromCache: false)
+            syncHealthRevision &+= 1
+            if !isSubagentTarget {
+                rememberAcknowledgedApproval(
+                    cascadeId: resolvedCid,
+                    gate: step,
+                    resolvedStatus: allow ? .done : .cancelled,
+                    stepCountBaseline: summary?.stepCount
+                )
+            }
             applyResolvedWaitingStepLocally(
                 cascadeId: resolvedCid,
                 targetStep: step,
@@ -3498,6 +3508,16 @@ extension AntigravitySessionStore {
                 approvalFailureByKey.removeValue(forKey: approvalKey)
                 stepConfirmedWaitingCascadeIds.remove(resolvedCid)
                 approvalSyncCoordinator.markSubmissionConfirmed(identity: approvalIdentity)
+                hostSyncHealthTracker.recordApprovalVerified(hostId: approvalHostId, fromCache: false)
+                syncHealthRevision &+= 1
+                if !isSubagentTarget {
+                    rememberAcknowledgedApproval(
+                        cascadeId: resolvedCid,
+                        gate: step,
+                        resolvedStatus: .done,
+                        stepCountBaseline: summary?.stepCount
+                    )
+                }
                 applyResolvedWaitingStepLocally(
                     cascadeId: resolvedCid,
                     targetStep: step,
@@ -3549,6 +3569,41 @@ extension AntigravitySessionStore {
             do {
                 let live = try await readApprovalStep(resolvedCid, step: step, owner: summary?.originInstanceUuid,
                     cloud: resolveEffectiveCloudRuntime(for: resolvedCid, summary: summary))
+                if let live, !live.isWaitingForUser {
+                    // Already resolved on Desktop: clear stale local approval state cleanly instead of surfacing an error.
+                    let originUuid = summary?.originInstanceUuid
+                    let approvalHostId = originUuid?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                        ? originUuid!
+                        : (summary?.isCloud == true ? "cloud" : activeHost.instanceId)
+                    stepConfirmedWaitingCascadeIds.remove(resolvedCid)
+                    approvalSyncCoordinator.onStepPageReceived(
+                        hostId: approvalHostId,
+                        cascadeId: resolvedCid,
+                        steps: [live],
+                        coveredStartIndex: live.stepIndex,
+                        coveredEndExclusive: live.stepIndex + 1,
+                        totalStepCount: max(summary?.stepCount ?? 0, live.stepIndex + 1),
+                        source: .boundedCatchUp
+                    )
+                    hostSyncHealthTracker.recordApprovalVerified(hostId: approvalHostId, fromCache: false)
+                    syncHealthRevision &+= 1
+                    if !step.isSubagentWaitingStep {
+                        rememberAcknowledgedApproval(
+                            cascadeId: resolvedCid,
+                            gate: step,
+                            resolvedStatus: live.status == .cancelled ? .cancelled : .done,
+                            stepCountBaseline: summary?.stepCount
+                        )
+                    }
+                    applyResolvedWaitingStepLocally(
+                        cascadeId: resolvedCid,
+                        targetStep: step,
+                        decision: live.status == .cancelled ? .reject : .allowOnce,
+                        isSubagentTarget: step.isSubagentWaitingStep,
+                        isLive: true
+                    )
+                    return .approved
+                }
                 guard let live, live.isWaitingForUser, live.effectiveRequestedInteraction == step.effectiveRequestedInteraction,
                       waitingStep(forCascadeId: resolvedCid)?.waitingInteractionKey == step.waitingInteractionKey,
                       summaries.first(where: { $0.cascadeId == resolvedCid })?.originInstanceUuid == summary?.originInstanceUuid
@@ -3949,12 +4004,15 @@ extension AntigravitySessionStore {
                 } else {
                     self.stepConfirmedWaitingCascadeIds.remove(cid)
                     self.approvalSyncCoordinator.markSubmissionConfirmed(identity: approvalIdentity)
+                    self.hostSyncHealthTracker.recordApprovalVerified(hostId: approvalHostId, fromCache: false)
+                    self.syncHealthRevision &+= 1
                     self.approvalFailureByKey.removeValue(forKey: approvalKey)
                     if !isSubagentTarget {
                         self.rememberAcknowledgedApproval(
                             cascadeId: cid,
                             gate: targetStep,
-                            resolvedStatus: isRejection ? .cancelled : .done
+                            resolvedStatus: isRejection ? .cancelled : .done,
+                            stepCountBaseline: previousSummary?.stepCount
                         )
                     }
                     self.applyResolvedWaitingStepLocally(

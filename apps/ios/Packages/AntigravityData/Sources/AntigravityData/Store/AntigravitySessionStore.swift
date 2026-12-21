@@ -4184,7 +4184,8 @@ public final class AntigravitySessionStore {
                             merged: &merged,
                             incoming: incoming,
                             stepCountAdvanced: stepCountAdvanced,
-                            timestampAdvanced: timestampAdvanced
+                            timestampAdvanced: timestampAdvanced,
+                            fromAuthoritativeKmp: true
                         )
 
                         if let optimisticExpiry = self.optimisticActiveUntilByCascadeId[preferredCid]
