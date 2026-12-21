@@ -169,7 +169,7 @@ data class ImagePreviewItem(
 
 object AntigravityAndroidImageCache {
     private const val MAX_REMOTE_IMAGE_BYTES = 8 * 1024 * 1024
-    private const val THUMBNAIL_CACHE_MAX_KB = 12 * 1024
+    private const val THUMBNAIL_CACHE_MAX_KB = 32 * 1024
     private const val FULL_CACHE_MAX_KB = 24 * 1024
 
     private fun imageSizeKb(bitmap: ImageBitmap): Int {
@@ -311,6 +311,20 @@ object AntigravityAndroidImageCache {
         cache.get(key)?.let { return it }
         val bytes = runCatching { Base64.decode(cleaned, Base64.DEFAULT) }.getOrNull() ?: return null
         return decodeBytesSync(cacheKey = key, bytes = bytes, isThumbnail = isThumbnail, maxSidePx = maxSidePx)
+    }
+
+    fun peekCachedIdentity(
+        itemId: String?,
+        rawUri: String?,
+    ): ImageBitmap? = peekCachedIdentityThumbnail(itemId = itemId, rawUri = rawUri)
+
+    fun peekCachedBase64(
+        cacheKey: String,
+        isThumbnail: Boolean,
+        maxSidePx: Int = if (isThumbnail) 420 else 2048,
+    ): ImageBitmap? {
+        val cache = if (isThumbnail) thumbnailCache else fullCache
+        return cache.get("$cacheKey:$maxSidePx")
     }
 
     fun peekCachedKey(
@@ -473,8 +487,8 @@ object AntigravityAndroidImageCache {
 
         val lower = rawUri.lowercase()
         if (lower.startsWith("data:")) {
-            val decodedBytes = ResolvedEmbedResource.decodeDataUri(rawUri)?.binaryData ?: return null
             return withContext(Dispatchers.Default) {
+                val decodedBytes = ResolvedEmbedResource.decodeDataUri(rawUri)?.binaryData ?: return@withContext null
                 decodeBytesSync(cacheKey = uriKey, bytes = decodedBytes, isThumbnail = false, maxSidePx = maxSide)
             }?.also { cacheThumbnailIdentity(it, itemId = item.id, rawUri = rawUri) }
         }
@@ -523,8 +537,8 @@ object AntigravityAndroidImageCache {
         val uriBaseKey = "uri:$rawUri"
         val lower = rawUri.lowercase()
         if (lower.startsWith("data:")) {
-            val decoded = ResolvedEmbedResource.decodeDataUri(rawUri)?.binaryData ?: return null
             return withContext(Dispatchers.Default) {
+                val decoded = ResolvedEmbedResource.decodeDataUri(rawUri)?.binaryData ?: return@withContext null
                 decodeFillBytesSync(
                     cacheKey = uriBaseKey,
                     bytes = decoded,
@@ -706,6 +720,7 @@ fun StepMediaThumbnailTile(
     val previewItem = remember(media) { ImagePreviewItem.fromStepMedia(media) }
     val inlineB64 = media.inlineBase64Data?.takeIf { it.isNotBlank() }
     val thumbB64 = if (inlineB64 == null) media.thumbnailBase64Data?.takeIf { it.isNotBlank() } else null
+    // Pure O(1) memory cache peek — never decode Base64/Bitmap synchronously on the main thread during scroll.
     val syncBitmap = remember(media.id, inlineB64, thumbB64, media.uri, targetWidthPx, targetHeightPx) {
         when {
             inlineB64 != null -> AntigravityAndroidImageCache.peekFillCachedKey(
