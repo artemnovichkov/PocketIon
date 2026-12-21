@@ -970,8 +970,9 @@ fun CascadeChatScreen(
                     }
                 } else {
                     try {
-                        coordinator.forceSyncSteps(
+                        coordinator.refreshLatestSteps(
                             cascadeId = activeCascadeId,
+                            knownStepCount = activeSummary?.stepCount ?: 0,
                             isCloud = resolvedIsCloud,
                             instanceUuidOverride = activeSummary?.originInstanceUuid,
                         )
