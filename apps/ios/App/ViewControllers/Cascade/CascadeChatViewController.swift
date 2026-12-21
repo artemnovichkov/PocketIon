@@ -1697,8 +1697,7 @@ public struct CascadeChatViewController: View {
                 turnStartedAt: isTrailingItem ? store.activeTurnStartedAt : nil,
                 lang: lang,
                 onToggleExpanded: {
-                    let isAutoLive = isActivelyStreamingTrailing && store.pendingWaitingStep == nil
-                    store.toggleEvidenceGroupExpanded(groupId: groupId, isAutoExpanded: isAutoLive)
+                    store.toggleEvidenceGroupExpanded(groupId: groupId)
                 },
                 onTogglePlanExpanded: {
                     store.toggleStepPlanExpanded(groupId: groupId)
@@ -2263,7 +2262,7 @@ public struct CascadeChatViewController: View {
             trailingDisplayItemId: trailingDisplayItemId,
             additionalEvidenceStepsByGroup: store.additionalEvidenceStepsByGroup,
             initialExpandedStepLimit: CascadeTimelineRow.defaultInitialExpandedStepLimit,
-            autoExpandTrailingRunning: store.isCascadeStreaming && !isTurnStopped,
+            autoExpandTrailingRunning: false,
             trailingWaitingStep: bottomDockedApproval?.step,
             collapsedLiveEvidenceGroupIds: store.collapsedLiveEvidenceGroupIds
         )
