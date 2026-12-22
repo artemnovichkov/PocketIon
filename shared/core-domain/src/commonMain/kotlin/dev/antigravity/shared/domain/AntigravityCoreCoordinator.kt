@@ -1825,6 +1825,7 @@ public class AntigravityCoreCoordinator(
                     cascadeId = sanitizedCascadeId,
                     instanceUuidOverride = instanceUuidOverride,
                     userInitiated = userInitiated,
+                    forceFreshRead = force,
                     onPartialCommands = { partial ->
                         if (partial.isNotEmpty() && hostSwitchGeneration == capturedGen) {
                             if (targetHostKey.isNotBlank()) {
