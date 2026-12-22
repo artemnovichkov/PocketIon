@@ -3418,7 +3418,7 @@ fun CascadeChatScreen(
                     if (useDelay) {
                         delay(ChatFloatingPillHysteresisPolicy.SHOW_DELAY_MS)
                     }
-                    floatingPillShownAtMs = SystemClock.elapsedRealtime()
+                    floatingPillShownAtMs = if (useDelay) SystemClock.elapsedRealtime() else 0L
                     hysteresisFloatingPillKind = floatingPillKind
                 }
             } else if (hysteresisFloatingPillKind != AndroidChatFloatingPillKind.NONE) {
@@ -3433,15 +3433,12 @@ fun CascadeChatScreen(
                 hysteresisFloatingPillKind = AndroidChatFloatingPillKind.NONE
             }
         }
-        val effectiveFloatingPillKind = if (!ChatFloatingPillHysteresisPolicy.shouldDelayShow(
-                hasVisibleContent = hasVisibleTimelineContent,
-                isVerificationMode = coordinator.isVerificationMode,
-            )
-        ) {
-            floatingPillKind
-        } else {
-            hysteresisFloatingPillKind
-        }
+        val effectiveFloatingPillKind = ChatFloatingPillHysteresisPolicy.effectivePill(
+            targetPill = floatingPillKind,
+            hysteresisDisplayedPill = hysteresisFloatingPillKind,
+            hasVisibleContent = hasVisibleTimelineContent,
+            isVerificationMode = coordinator.isVerificationMode,
+        )
         val activeFloatingPillTitle: String? = when (effectiveFloatingPillKind) {
             AndroidChatFloatingPillKind.NONE -> null
             AndroidChatFloatingPillKind.CONNECTING ->
