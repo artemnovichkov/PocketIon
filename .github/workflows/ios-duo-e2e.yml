@@ -2,7 +2,7 @@ name: iPhone Duo (Xcode 27 / iOS 27) E2E & Screenshots
 
 on:
   push:
-    branches: [hinge-action-test]
+    branches: [hinge-action-test-2]
   workflow_dispatch:
     inputs:
       screens_csv:
@@ -95,7 +95,7 @@ jobs:
           python3 -m pip install --break-system-packages --quiet pillow || pip3 install --quiet pillow
 
       - name: Install iPhone Duo Hinge CLI
-        uses: artemnovichkov/hinge@0b268005e3ab3c47462788b774c58c6a7817a94f # v0.4.0
+        uses: artemnovichkov/hinge@4703289fa158aaf178db01771fa9a05e841abb31
         with:
           boot: false # The capture step below boots the simulator
 
