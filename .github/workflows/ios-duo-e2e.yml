@@ -1,6 +1,8 @@
 name: iPhone Duo (Xcode 27 / iOS 27) E2E & Screenshots
 
 on:
+  push:
+    branches: [hinge-action-test]
   workflow_dispatch:
     inputs:
       screens_csv:
@@ -108,7 +110,7 @@ jobs:
       - name: Build & Capture Real iPhone Duo Simulator Screenshots (Outer, Unfolded Inner & Half-Folded)
         env:
           EVENT_NAME: ${{ github.event_name }}
-          DUO_SCREENS_CSV: ${{ inputs.screens_csv }}
+          DUO_SCREENS_CSV: UE01_AGENTS_HOME,UE07_CHAT_AND_COMPOSER,UE10_STRUCTURED_QUESTION,UE12_TURN_DIFF_REVIEW,UE06B_AUTOMATION_DETAIL,UE14_RULES_AND_SKILLS,settings
         run: |
           set -euo pipefail
           mkdir -p verification/output/duo-simulator
