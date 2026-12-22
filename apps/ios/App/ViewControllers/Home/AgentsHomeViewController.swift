@@ -487,12 +487,22 @@ public struct AgentsHomeViewController: View {
                     }
                     return nil
                 }()
+                let mentionHostDisplayName: String? = {
+                    if let hostName = selectedProject?.hostName, !hostName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return hostName
+                    }
+                    if case let .localHost(_, name) = selectedHost, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return name
+                    }
+                    return store.activeHost.hostname
+                }()
                 HomeAutocompleteOverlay(
                     store: store,
                     draftState: draftState,
                     isSelectedProjectCloud: isCloud,
                     mentionWorkspaceUri: mentionWorkspaceUri,
                     instanceUuidOverride: mentionInstanceUuidOverride,
+                    hostDisplayName: mentionHostDisplayName,
                     language: lang,
                     onDismissKeyboard: dismissHomeKeyboard
                 )
@@ -500,21 +510,24 @@ public struct AgentsHomeViewController: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: PocketIonSpacing.s8) {
-                HomeComposerProjectSelectorBarView(
-                    store: store,
-                    onOpenNewProject: {
-                        if let onOpenNewProject {
-                            onOpenNewProject()
-                        } else {
-                            activeHomeSheet = .newProject
+                if !isAutocompleteOpen {
+                    HomeComposerProjectSelectorBarView(
+                        store: store,
+                        onOpenNewProject: {
+                            if let onOpenNewProject {
+                                onOpenNewProject()
+                            } else {
+                                activeHomeSheet = .newProject
+                            }
+                        },
+                        onOpenBranchPicker: {
+                            dismissHomeKeyboard()
+                            activeHomeSheet = .branchPicker
                         }
-                    },
-                    onOpenBranchPicker: {
-                        dismissHomeKeyboard()
-                        activeHomeSheet = .branchPicker
-                    }
-                )
-                .padding(.horizontal, PocketIonSpacing.s2)
+                    )
+                    .padding(.horizontal, PocketIonSpacing.s2)
+                    .padding(.top, PocketIonSpacing.s8)
+                }
 
                 HomeComposerDockSection(
                     store: store,
@@ -524,9 +537,9 @@ public struct AgentsHomeViewController: View {
                     language: lang
                 )
             }
-            .padding(.horizontal, PocketIonSpacing.s14)
-            .padding(.top, PocketIonSpacing.s12)
-            .padding(.bottom, PocketIonSpacing.s10)
+            .padding(.horizontal, PocketIonSpacing.s12)
+            .padding(.top, PocketIonSpacing.s2)
+            .padding(.bottom, PocketIonSpacing.s8)
             .antigravityReadableContentWidth()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -5735,6 +5748,9 @@ private final class HomeDraftUIState {
     var isSlashPopupForced: Bool = false
     var isAutocompletePopupVisible: Bool = false
     var canvasHeight: CGFloat = 480
+    @ObservationIgnored var topSlashCommand: SlashCommandItem? = nil
+    @ObservationIgnored var topMentionCandidate: ContextCandidateItem? = nil
+    @ObservationIgnored var selectHighlightedAutocomplete: (() -> Bool)? = nil
 
     init(draftText: String) {
         self.draftText = draftText
@@ -5747,6 +5763,7 @@ private struct HomeAutocompleteOverlay: View {
     let isSelectedProjectCloud: Bool
     let mentionWorkspaceUri: String
     let instanceUuidOverride: String?
+    let hostDisplayName: String?
     let language: AppLanguage
     let onDismissKeyboard: () -> Void
 
@@ -5810,9 +5827,25 @@ private struct HomeAutocompleteOverlay: View {
         let slashMatches = activeHomeSlashCommands
         let mentionContext = activeHomeMentionContext(slashMatchesEmpty: slashMatches.isEmpty)
         let isPopupVisible = !slashMatches.isEmpty || mentionContext != nil
-        let popupMaxHeight: CGFloat = isPopupVisible ? min(340, max(120, draftState.canvasHeight - 24)) : 0
+        // Anchor 8pt above the composer (6pt popup bottom + 2pt dock top) and grow upward to 8pt under the top bar.
+        let popupMaxHeight: CGFloat = isPopupVisible ? max(120, draftState.canvasHeight - 10) : 0
 
         ZStack(alignment: .bottom) {
+            if isPopupVisible {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if !slashMatches.isEmpty {
+                            store.isSlashPopupDismissedManually = true
+                            draftState.isSlashPopupForced = false
+                        } else {
+                            draftState.isMentionPopupDismissed = true
+                        }
+                    }
+                    .accessibilityHidden(true)
+            }
+
             if !slashMatches.isEmpty {
                 SlashCommandAutocompletePopupView(
                     commands: slashMatches,
@@ -5821,15 +5854,23 @@ private struct HomeAutocompleteOverlay: View {
                     onSelect: { cmd in
                         handleHomeSlashSelection(cmd)
                     },
+                    onTopCommandChanged: { top in
+                        draftState.topSlashCommand = top
+                        draftState.selectHighlightedAutocomplete = top.map { cmd in
+                            {
+                                handleHomeSlashSelection(cmd)
+                                return true
+                            }
+                        }
+                    },
                     onDismiss: {
                         store.isSlashPopupDismissedManually = true
                         draftState.isSlashPopupForced = false
                     }
                 )
-                .padding(.horizontal, 14)
-                // Keep the popup off the dock's top edge: a ScrollView flush with the safe-area
-                // edge extends under the project bar, composer and keyboard (#492 removed the gap).
-                .padding(.bottom, PocketIonSpacing.s2)
+                .padding(.horizontal, PocketIonSpacing.s12)
+                // Keep the popup 6pt off the dock's 2pt top edge (8pt visual gap, avoiding ScrollView safe-area bleed).
+                .padding(.bottom, PocketIonSpacing.s6)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if let mentionContext {
                 ComposerMentionAutocompleteHostView(
@@ -5839,6 +5880,7 @@ private struct HomeAutocompleteOverlay: View {
                     workspaceUri: mentionWorkspaceUri,
                     instanceUuidOverride: instanceUuidOverride,
                     activeCascadeIdOverride: "",
+                    hostDisplayNameOverride: hostDisplayName,
                     language: language,
                     maxHeight: popupMaxHeight,
                     onSelectCandidate: { candidate in
@@ -5859,14 +5901,21 @@ private struct HomeAutocompleteOverlay: View {
                             store.openGlobalCustomizations()
                         }
                     },
+                    onTopCandidateChanged: { top in
+                        draftState.topMentionCandidate = top
+                        draftState.selectHighlightedAutocomplete = top.map { candidate in
+                            {
+                                handleHomeMentionSelection(candidate)
+                                return true
+                            }
+                        }
+                    },
                     onDismiss: {
                         draftState.isMentionPopupDismissed = true
                     }
                 )
-                .padding(.horizontal, 14)
-                // Keep the popup off the dock's top edge: a ScrollView flush with the safe-area
-                // edge extends under the project bar, composer and keyboard (#492 removed the gap).
-                .padding(.bottom, PocketIonSpacing.s2)
+                .padding(.horizontal, PocketIonSpacing.s12)
+                .padding(.bottom, PocketIonSpacing.s6)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -5876,6 +5925,11 @@ private struct HomeAutocompleteOverlay: View {
         .onChange(of: isPopupVisible, initial: true) { _, visible in
             if draftState.isAutocompletePopupVisible != visible {
                 draftState.isAutocompletePopupVisible = visible
+            }
+            if !visible {
+                draftState.topSlashCommand = nil
+                draftState.topMentionCandidate = nil
+                draftState.selectHighlightedAutocomplete = nil
             }
         }
         .onChange(
@@ -6016,6 +6070,9 @@ private struct HomeComposerDockSection: View {
                     selectedBranchName: resolvedBranchNameForSend,
                     createNewWorktree: branchSelection?.createNewWorktree ?? false
                 )
+            },
+            onSelectHighlightedAutocomplete: {
+                draftState.selectHighlightedAutocomplete?() ?? false
             }
         )
         .onAppear {

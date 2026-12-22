@@ -2675,6 +2675,8 @@ public struct CascadeChatViewController: View {
             isNewConversation: activePendingDraft != nil,
             workspaceUri: activeChatMentionWorkspaceUri,
             instanceUuidOverride: activeChatMentionInstanceUuidOverride,
+            hostDisplayName: activeHostDisplayName,
+            topChromeHeight: topFloatingChromeHeight,
             lang: lang
         )
         .antigravityReadableContentWidth()
@@ -3275,8 +3277,8 @@ public struct CascadeChatViewController: View {
                                         isPendingDraftSendBlocked: isPendingDraftSendBlocked
                                     )
                                     .padding(.horizontal, 14)
-                                    .padding(.top, PocketIonSpacing.s12)
-                                    .padding(.bottom, 2)
+                                    .padding(.top, PocketIonSpacing.s10)
+                                    .padding(.bottom, PocketIonSpacing.s8)
                                 }
                             }
                             .antigravityReadableContentWidth()
@@ -3290,6 +3292,8 @@ public struct CascadeChatViewController: View {
                         isNewConversation: activePendingDraft != nil,
                         workspaceUri: activeChatMentionWorkspaceUri,
                         instanceUuidOverride: activeChatMentionInstanceUuidOverride,
+                        hostDisplayName: activeHostDisplayName,
+                        topChromeHeight: topFloatingChromeHeight,
                         lang: lang
                     )
                     .antigravityReadableContentWidth()
@@ -5098,7 +5102,7 @@ private func dismissChatKeyboard() {
 @Observable
 private final class ChatDraftUIState {
     var draftText: String
-    var composerHeight: CGFloat = 116
+    var composerHeight: CGFloat = 100
     /// Isolated from `CascadeChatViewController.body` so keyboard show/hide and interactive
     /// keyboard-dismiss animations never trigger message-list re-flattening or diffing.
     var chatBodyHeight: CGFloat = 520
@@ -5108,6 +5112,9 @@ private final class ChatDraftUIState {
     /// Published by `CascadeAutocompleteOverlay`; only flips when a popup opens or closes, so the
     /// parent's tap-to-dismiss gate does not re-render the message list on every keystroke.
     var isAutocompletePopupVisible: Bool = false
+    @ObservationIgnored var topSlashCommand: SlashCommandItem? = nil
+    @ObservationIgnored var topMentionCandidate: ContextCandidateItem? = nil
+    @ObservationIgnored var selectHighlightedAutocomplete: (() -> Bool)? = nil
 
     init(draftText: String) {
         self.draftText = draftText
@@ -5337,7 +5344,9 @@ private struct CascadeComposerDockSection<Header: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header()
+            if !draftState.isAutocompletePopupVisible {
+                header()
+            }
 
             ChatComposerView(
                 store: store,
@@ -5413,10 +5422,13 @@ private struct CascadeComposerDockSection<Header: View>: View {
                             store.composerDraftText = ""
                         }
                     )
+                },
+                onSelectHighlightedAutocomplete: {
+                    draftState.selectHighlightedAutocomplete?() ?? false
                 }
             )
             .padding(.horizontal, 12)
-            .padding(.top, 6)
+            .padding(.top, 0)
             .padding(.bottom, 8)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
@@ -5479,6 +5491,8 @@ private struct CascadeAutocompleteOverlay: View {
     let isNewConversation: Bool
     let workspaceUri: String
     let instanceUuidOverride: String?
+    let hostDisplayName: String?
+    let topChromeHeight: CGFloat
     let lang: AppLanguage
 
     private var activeChatSlashCommands: [SlashCommandItem] {
@@ -5533,14 +5547,28 @@ private struct CascadeAutocompleteOverlay: View {
         let chatSlashMatches = activeChatSlashCommands
         let chatMentionContext = activeChatMentionContext(slashMatchesEmpty: chatSlashMatches.isEmpty)
         let isPopupVisible = !chatSlashMatches.isEmpty || chatMentionContext != nil
+        let effectiveTopChrome = max(topChromeHeight, 56)
+        let bottomOffset = max(draftState.composerHeight, 92) + PocketIonSpacing.s8
+        let popupMaxHeight = max(120, draftState.chatBodyHeight - effectiveTopChrome - bottomOffset - PocketIonSpacing.s2)
 
         ZStack(alignment: .bottom) {
+            if isPopupVisible {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, max(draftState.composerHeight, 92))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if !chatSlashMatches.isEmpty {
+                            store.isSlashPopupDismissedManually = true
+                            draftState.isSlashPopupForced = false
+                        } else {
+                            draftState.isMentionPopupDismissed = true
+                        }
+                    }
+                    .accessibilityHidden(true)
+            }
+
             if !chatSlashMatches.isEmpty {
-                let composerHeight = draftState.composerHeight
-                let popupMaxHeight = min(
-                    340,
-                    max(120, draftState.chatBodyHeight - max(composerHeight, 104) - 24)
-                )
                 let workspaceShortName: String? = {
                     let trimmed = workspaceUri
                         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5557,26 +5585,31 @@ private struct CascadeAutocompleteOverlay: View {
                     onSelect: { cmd in
                         handleChatSlashSelection(cmd)
                     },
+                    onTopCommandChanged: { top in
+                        draftState.topSlashCommand = top
+                        draftState.selectHighlightedAutocomplete = top.map { cmd in
+                            {
+                                handleChatSlashSelection(cmd)
+                                return true
+                            }
+                        }
+                    },
                     onDismiss: {
                         store.isSlashPopupDismissedManually = true
                         draftState.isSlashPopupForced = false
                     }
                 )
-                .padding(.horizontal, 14)
-                .padding(.bottom, max(composerHeight, 96) + 6)
+                .padding(.horizontal, PocketIonSpacing.s12)
+                .padding(.bottom, bottomOffset)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if let mentionContext = chatMentionContext {
-                let composerHeight = draftState.composerHeight
-                let popupMaxHeight = min(
-                    340,
-                    max(120, draftState.chatBodyHeight - max(composerHeight, 104) - 24)
-                )
                 ComposerMentionAutocompleteHostView(
                     store: store,
                     mentionContext: mentionContext,
                     isCloudSession: isActiveSessionCloud,
                     workspaceUri: workspaceUri,
                     instanceUuidOverride: instanceUuidOverride,
+                    hostDisplayNameOverride: hostDisplayName,
                     language: lang,
                     maxHeight: popupMaxHeight,
                     onSelectCandidate: { candidate in
@@ -5595,12 +5628,21 @@ private struct CascadeAutocompleteOverlay: View {
                             store.openGlobalCustomizations()
                         }
                     },
+                    onTopCandidateChanged: { top in
+                        draftState.topMentionCandidate = top
+                        draftState.selectHighlightedAutocomplete = top.map { candidate in
+                            {
+                                handleChatMentionSelection(candidate)
+                                return true
+                            }
+                        }
+                    },
                     onDismiss: {
                         draftState.isMentionPopupDismissed = true
                     }
                 )
-                .padding(.horizontal, 14)
-                .padding(.bottom, max(draftState.composerHeight, 96) + 6)
+                .padding(.horizontal, PocketIonSpacing.s12)
+                .padding(.bottom, bottomOffset)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -5610,6 +5652,11 @@ private struct CascadeAutocompleteOverlay: View {
         .onChange(of: isPopupVisible, initial: true) { _, visible in
             if draftState.isAutocompletePopupVisible != visible {
                 draftState.isAutocompletePopupVisible = visible
+            }
+            if !visible {
+                draftState.topSlashCommand = nil
+                draftState.topMentionCandidate = nil
+                draftState.selectHighlightedAutocomplete = nil
             }
         }
         .onChange(
