@@ -471,13 +471,21 @@ public class AntigravityCoreCoordinator(
         return key
     }
 
+    private suspend fun preemptBackgroundWorkForInteractive(cascadeId: String?) {
+        preemptNonTargetPreloads(keepCascadeId = cascadeId, targetCascadeId = cascadeId)
+        val activeCatchUp = boundedApprovalCatchUpJob
+        if (activeCatchUp?.isActive == true) {
+            activeCatchUp.cancel()
+        }
+    }
+
     private suspend inline fun <T> withInteractivePriority(
         cascadeId: String?,
         crossinline block: suspend () -> T,
     ): T {
         activeInteractiveRequestCount.update { it + 1 }
         return try {
-            preemptNonTargetPreloads(keepCascadeId = cascadeId, targetCascadeId = cascadeId)
+            preemptBackgroundWorkForInteractive(cascadeId)
             block()
         } finally {
             activeInteractiveRequestCount.update { (it - 1).coerceAtLeast(0) }
@@ -1281,7 +1289,7 @@ public class AntigravityCoreCoordinator(
             } finally {
                 val queued = pendingCatchUpRerun
                 pendingCatchUpRerun = null
-                if (queued != null && !isVerificationMode) {
+                if (queued != null && !isVerificationMode && activeInteractiveRequestCount.value == 0) {
                     scheduleBoundedRunningApprovalCatchUp(
                         reason = queued.first,
                         targetHostId = queued.second,
@@ -1303,6 +1311,7 @@ public class AntigravityCoreCoordinator(
         maxItems: Int = 6,
     ): Int {
         if (isVerificationMode) return 0
+        if (activeInteractiveRequestCount.value > 0) return 0
         val conn = connectionStore.state.value
         if (!conn.hasPairedBackend || !conn.isDeviceNetworkReachable || conn.isNetworkingSuspended) return 0
         val client = connectionStore.activeClient() ?: return 0
@@ -6503,6 +6512,9 @@ public class AntigravityCoreCoordinator(
     ): List<CascadeStep> = withContext(workDispatcher) {
         val client = connectionStore.activeClient()
             ?: return@withContext chatStore.loadCachedSteps(cascadeId)
+        if (!requireRemoteRefresh && activeInteractiveRequestCount.value > 0) {
+            return@withContext chatStore.loadCachedSteps(cascadeId)
+        }
         val budget = currentNetworkBudget()
         if (!requireRemoteRefresh && (!budget.allowBackgroundPreload || client.isWeakNetworkLink())) {
             // Pause background silent preloads during weak-network/high-RTT VPN congestion
@@ -6516,15 +6528,31 @@ public class AntigravityCoreCoordinator(
         )
         val steps = if (!isCloud && preloadWindow > 0 && knownStepCount > preloadWindow) {
             val startIdx = (knownStepCount - preloadWindow).coerceAtLeast(0)
-            val tailSlice = client.fetchBoundedHistoryPage(
+            val preloadDescriptor = ScheduledTaskDescriptor(
+                intent = SchedulerTaskIntent.RUNNING_INCREMENTAL_PRELOAD,
+                rpcMethod = "StreamAgentStateUpdates",
+                hostKey = activeSchedulerHostKey(instanceUuidOverride),
                 cascadeId = cascadeId,
-                startIndex = startIdx,
-                endIndexExclusive = knownStepCount,
-                knownStepCount = knownStepCount,
-                isCloud = false,
-                instanceUuidOverride = instanceUuidOverride,
-                priority = ReadRequestPriority.P3_PRELOAD,
+                consumer = "ios-background-preloader",
+                estimatedBytes = preloadWindow.toLong() * client.networkQualityTracker.currentEwmaBytesPerStep(cascadeId),
+                generation = hostSyncHealthTracker.currentGeneration(activeSchedulerHostKey(instanceUuidOverride)),
             )
+            val tailSlice = try {
+                taskScheduler.execute(preloadDescriptor) {
+                    client.fetchBoundedHistoryPage(
+                        cascadeId = cascadeId,
+                        startIndex = startIdx,
+                        endIndexExclusive = knownStepCount,
+                        knownStepCount = knownStepCount,
+                        isCloud = false,
+                        instanceUuidOverride = instanceUuidOverride,
+                        isSpeculativePreload = true,
+                        priority = ReadRequestPriority.P3_PRELOAD,
+                    )
+                }
+            } catch (_: SchedulerRejectedException) {
+                return@withContext chatStore.loadCachedSteps(cascadeId)
+            }
             if (tailSlice.isNotEmpty()) {
                 chatStore.applyLiveSteps(
                     cascadeId = cascadeId,
@@ -7084,6 +7112,7 @@ public class AntigravityCoreCoordinator(
                             knownStepCount = summary.stepCount,
                             isCloud = false,
                             instanceUuidOverride = resolvedTargetUuid,
+                            isSpeculativePreload = true,
                             priority = ReadRequestPriority.P3_PRELOAD,
                         )
                         if (tailSlice.isNotEmpty()) {
@@ -8742,13 +8771,66 @@ public class AntigravityCoreCoordinator(
         val knownCount = syncState.value.summaries.firstOrNull {
             it.cascadeId == sourceCascadeId && it.originInstanceUuid == owner
         }?.stepCount ?: 0
-        val live = verificationPermits.withPermit {
-            client.fetchBoundedHistoryPage(
-                cascadeId = sourceCascadeId, startIndex = index, endIndexExclusive = index + 1,
-                instanceUuidOverride = owner, isCloud = isCloud, perCallTimeoutMs = 5_000L,
-                knownStepCount = if (index > 0) knownCount else 0, requireExactOwner = true, dataVersion = currentTimeMillis(),
-            )
-        }.singleOrNull { it.stepIndex == index && it.cascadeId == sourceCascadeId }
+        val isWeakLink = client.isWeakNetworkLink()
+        val checkTotalBudgetMs = if (isWeakLink) 12_000L else 10_000L
+        val firstStageCapMs = if (isWeakLink) 7_000L else 5_500L
+        val checkBudget = OperationDeadlineBudget(
+            kind = OperationDeadlineKind.HISTORY_PAGE_LOAD,
+            totalBudgetMs = checkTotalBudgetMs,
+            singleStageCapMs = firstStageCapMs,
+            uxHintAfterMs = null,
+            clockMs = deadlineClockMs,
+        )
+        val canFallbackUnaryTail = !isCloud && knownCount > index && (knownCount - index) <= 16
+        val streamTimeoutMs = if (canFallbackUnaryTail) {
+            checkBudget.nextStageTimeoutMs(firstStageCapMs).coerceAtLeast(1_000L)
+        } else {
+            checkBudget.remainingMs().coerceAtLeast(1_000L)
+        }
+        val fetchedSteps = verificationPermits.withPermit {
+            try {
+                client.fetchBoundedHistoryPage(
+                    cascadeId = sourceCascadeId,
+                    startIndex = index,
+                    endIndexExclusive = index + 1,
+                    instanceUuidOverride = owner,
+                    isCloud = isCloud,
+                    perCallTimeoutMs = streamTimeoutMs,
+                    knownStepCount = if (index > 0) knownCount else 0,
+                    requireExactOwner = true,
+                    readIntent = DiagnosticReadIntent.REFRESH,
+                    priority = ReadRequestPriority.P0_INTERACTIVE,
+                    dataVersion = currentTimeMillis(),
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (auth: AntigravityRpcError.Unauthorized) {
+                throw auth
+            } catch (err: Throwable) {
+                val isOwnerMismatchOrOffline = (err is AntigravityRpcError.HttpError && (err.statusCode == 409 || err.statusCode == 503)) ||
+                    ProtocolCompatibilityEngine.isInstanceNotRegisteredError(err)
+                val targetHostForCircuit = owner ?: if (isCloud) "cloud" else client.host.instanceId
+                val remainingMs = checkBudget.remainingMs()
+                if (!canFallbackUnaryTail || isOwnerMismatchOrOffline || isHostCircuitOpenForTarget(targetHostForCircuit) || remainingMs < 1_500L) {
+                    throw err
+                }
+                client.fetchTrajectoryStepsProtobuf(
+                    cascadeId = sourceCascadeId,
+                    startIndex = index,
+                    endIndex = minOf(knownCount, index + 16),
+                    instanceUuidOverride = owner,
+                    allowCrossHostFailover = false,
+                    allowNonCriticalRepair = false,
+                    repairUnknownSteps = false,
+                    perCallTimeoutMs = remainingMs,
+                    deadlineBudget = checkBudget,
+                    requestPriority = SchedulerPriority.P0_INTERACTIVE_CRITICAL,
+                    readIntent = DiagnosticReadIntent.REFRESH,
+                    confirmedTotalSteps = knownCount,
+                )
+            }
+        }
+        val live = fetchedSteps.singleOrNull { it.stepIndex == index && it.cascadeId == sourceCascadeId }
             ?: return@withContext null
         if (connectionStore.activeClient() !== client || !live.hasDefinitiveApprovalState()) return@withContext null
         if (pending != null) {
@@ -8793,17 +8875,52 @@ public class AntigravityCoreCoordinator(
         val original = pendingChecks.value[cascadeId] ?: return
         scope.launch {
             try {
-                if (delayed) delay(1_000)
-                if (isAppInForegroundState.value && pendingChecks.value[cascadeId] === original) {
-                    checkPendingApproval(cascadeId)
+                val isWeak = connectionStore.activeClient()?.isWeakNetworkLink() == true
+                val delaysMs = if (!delayed) {
+                    listOf(0L)
+                } else if (isWeak) {
+                    listOf(2_500L, 6_000L)
+                } else {
+                    listOf(1_500L, 4_500L)
+                }
+                for ((attemptIdx, baseDelayMs) in delaysMs.withIndex()) {
+                    try {
+                        if (baseDelayMs > 0L) {
+                            delay(OperationBudgetPolicy.jitteredDelayMs(baseDelayMs))
+                        }
+                        val conn = connectionStore.state.value
+                        val hostForCircuit = original.host ?: if (original.cloud) "cloud" else conn.activeHost?.instanceId
+                        if (!isAppInForegroundState.value ||
+                            !conn.isDeviceNetworkReachable ||
+                            conn.isNetworkingSuspended ||
+                            pendingChecks.value[cascadeId] !== original ||
+                            (hostForCircuit != null && isHostCircuitOpenForTarget(hostForCircuit))
+                        ) {
+                            return@launch
+                        }
+                        checkPendingApproval(cascadeId)
+                        if (pendingChecks.value[cascadeId] !== original) {
+                            return@launch
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        // Preserve the unresolved gate. Never start another write or an unbounded retry loop.
+                        if (error is AntigravityRpcError.Unauthorized) {
+                            chatStore.setStepLoadError(ProtocolCompatibilityEngine.formatUserFacingRpcError(error))
+                            return@launch
+                        }
+                        if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error) ||
+                            attemptIdx + 1 >= delaysMs.size
+                        ) {
+                            return@launch
+                        }
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
-                // Preserve the unresolved gate. Do not start another write or an unbounded retry loop.
-                if (error is AntigravityRpcError.Unauthorized) {
-                    chatStore.setStepLoadError(ProtocolCompatibilityEngine.formatUserFacingRpcError(error))
-                }
+            } catch (_: Throwable) {
+                // Keep unresolved gate safe on unexpected errors outside per-attempt loop.
             }
         }
     }
@@ -8935,57 +9052,84 @@ public class AntigravityCoreCoordinator(
                             )
                         }
                     }
+                    val freshLiveWindowMs = if (client.isWeakNetworkLink()) 15_000L else 10_000L
                     val expectedStepBeforeRefresh = resolvedStepOverride
+                    val isLiveStreamFresh = lastChatFrame?.let { frame ->
+                        frame.first == targetCid &&
+                            liveChatStreamCascadeId == targetCid &&
+                            liveChatStreamJob?.isActive == true &&
+                            (currentTimeMillis() - frame.third) in 0L..freshLiveWindowMs
+                    } == true
                     if (expectedStepBeforeRefresh != null && !resolvedCloud &&
                         client.channel == RemoteConnectionChannel.CLOUD_RELAY &&
                         expectedStepBeforeRefresh.effectiveRequestedInteraction?.kind == RequestedInteraction.MemberKind.RUN_COMMAND
                     ) {
-                        val live = try {
-                            withContext(RequestPurposeContext(RequestPurpose.APPROVAL_VERIFY, approvalVerifyTargetContext)) {
-                                checkApprovalStep(
-                                    targetCid, expectedStepBeforeRefresh.effectiveApprovalTargetCascadeId,
-                                    expectedStepBeforeRefresh.sourceStepIndex ?: resolvedStepIndex, resolvedOrigin, false,
-                                )
-                            }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (auth: AntigravityRpcError.Unauthorized) {
-                            throw auth
-                        } catch (_: Throwable) {
-                            null
-                        } ?: throw AntigravityRpcError.InteractionRejected("Could not verify the pending command")
-                        if (!expectedStepBeforeRefresh.samePendingAction(live)) {
-                            if (!live.isWaitingForUser) {
-                                approvalSyncCoordinator.onStepPageReceived(
+                        val isCommandFreshlyLiveVerified = !expectedStepBeforeRefresh.isSubagentWaitingStep && (
+                            (isLiveStreamFresh && chatState.value.stepsByCascadeId[targetCid]?.firstOrNull {
+                                it.stepIndex == resolvedStepIndex
+                            }?.let { expectedStepBeforeRefresh.samePendingAction(it) } == true) ||
+                                approvalSyncCoordinator.isStepFreshlyVerifiedFromLiveSteps(
                                     hostId = approvalHostId,
                                     cascadeId = targetCid,
-                                    steps = listOf(live),
-                                    coveredStartIndex = live.stepIndex,
-                                    coveredEndExclusive = live.stepIndex + 1,
-                                    totalStepCount = maxOf(summary?.stepCount ?: 0, live.stepIndex + 1),
-                                    generation = approvalGen,
-                                    source = ApprovalDiscoverySource.BOUNDED_CATCHUP,
+                                    stepIndex = resolvedStepIndex,
+                                    expectedStep = expectedStepBeforeRefresh,
+                                    maxAgeMs = freshLiveWindowMs,
                                 )
-                                conversationSyncStore.clearStepConfirmedWaiting(targetCid)
-                                conversationSyncStore.clearResolvedWaitingStep(
-                                    cascadeId = targetCid,
-                                    waitingInteractionKey = expectedStepBeforeRefresh.waitingInteractionKey,
-                                    approved = live.status != CortexStepStatus.CANCELLED,
-                                )
-                                throw AntigravityRpcError.HttpError(
-                                    409,
-                                    "This approval was already resolved on Desktop.",
-                                )
+                            )
+                        if (!isCommandFreshlyLiveVerified) {
+                            var preflightFailure: Throwable? = null
+                            val live = try {
+                                withContext(RequestPurposeContext(RequestPurpose.APPROVAL_VERIFY, approvalVerifyTargetContext)) {
+                                    checkApprovalStep(
+                                        targetCid, expectedStepBeforeRefresh.effectiveApprovalTargetCascadeId,
+                                        expectedStepBeforeRefresh.sourceStepIndex ?: resolvedStepIndex, resolvedOrigin, false,
+                                    )
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (auth: AntigravityRpcError.Unauthorized) {
+                                throw auth
+                            } catch (err: Throwable) {
+                                preflightFailure = err
+                                null
+                            } ?: run {
+                                val preflightHttp = preflightFailure as? AntigravityRpcError.HttpError
+                                val isTimeout = preflightHttp?.statusCode == 504 ||
+                                    (preflightFailure?.message?.contains("timed out", ignoreCase = true) == true)
+                                val detail = if (isTimeout) {
+                                    "Could not verify the pending command (host timed out). Tap Allow to retry."
+                                } else {
+                                    "Could not verify the pending command"
+                                }
+                                throw AntigravityRpcError.InteractionRejected(detail)
                             }
-                            throw AntigravityRpcError.HttpError(409, "The approval changed. Review the current request on Desktop.")
+                            if (!expectedStepBeforeRefresh.samePendingAction(live)) {
+                                if (!live.isWaitingForUser) {
+                                    approvalSyncCoordinator.onStepPageReceived(
+                                        hostId = approvalHostId,
+                                        cascadeId = targetCid,
+                                        steps = listOf(live),
+                                        coveredStartIndex = live.stepIndex,
+                                        coveredEndExclusive = live.stepIndex + 1,
+                                        totalStepCount = maxOf(summary?.stepCount ?: 0, live.stepIndex + 1),
+                                        generation = approvalGen,
+                                        source = ApprovalDiscoverySource.BOUNDED_CATCHUP,
+                                    )
+                                    conversationSyncStore.clearStepConfirmedWaiting(targetCid)
+                                    conversationSyncStore.clearResolvedWaitingStep(
+                                        cascadeId = targetCid,
+                                        waitingInteractionKey = expectedStepBeforeRefresh.waitingInteractionKey,
+                                        approved = live.status != CortexStepStatus.CANCELLED,
+                                    )
+                                    throw AntigravityRpcError.HttpError(
+                                        409,
+                                        "This approval was already resolved on Desktop.",
+                                    )
+                                }
+                                throw AntigravityRpcError.HttpError(409, "The approval changed. Review the current request on Desktop.")
+                            }
                         }
                     } else if (expectedStepBeforeRefresh != null && !expectedStepBeforeRefresh.isSubagentWaitingStep) {
-                        val isLiveStreamFresh = lastChatFrame?.let { frame ->
-                            frame.first == targetCid &&
-                                liveChatStreamCascadeId == targetCid &&
-                                liveChatStreamJob?.isActive == true &&
-                                (currentTimeMillis() - frame.third) in 0L..10_000L
-                        } == true
                         val isFreshlyVerified = isLiveStreamFresh ||
                             approvalSyncCoordinator.isStepFreshlyVerified(
                                 hostId = approvalHostId,
